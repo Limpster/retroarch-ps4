@@ -13,3 +13,11 @@ __attribute__((weak)) int __cpu_indicator_init(void){return 0;}
 __attribute__((weak)) int iopl(int l){(void)l;return -1;}
 /* Thread-local destructors are not run; threads here live as long as the core. */
 __attribute__((weak)) int __cxa_thread_atexit_impl(void(*d)(void*),void*o,void*h){(void)d;(void)o;(void)h;return 0;}
+#include <stdarg.h>
+#include <stdio.h>
+/* RetroArch replaces malloc; keep musl's own aligned_alloc (and its malloc) out. */
+void *memalign(size_t boundary, size_t size);
+void *aligned_alloc(size_t a, size_t n){return memalign(a, n);}
+/* Fortified printf entry points that musl does not have. */
+int __sprintf_chk(char*s,int f,size_t n,const char*fmt,...){va_list a;int r;(void)f;va_start(a,fmt);r=vsnprintf(s,n,fmt,a);va_end(a);return r;}
+int __fprintf_chk(FILE*o,int f,const char*fmt,...){va_list a;int r;(void)f;va_start(a,fmt);r=vfprintf(o,fmt,a);va_end(a);return r;}

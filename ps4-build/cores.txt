@@ -72,4 +72,4 @@ dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretr
 flycast|libretro/flycast|4bc5ea6c68eac5b9743298cb2c1e3abb7920c71f|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_OIT=0|
 hatari|libretro/hatari|97182f74909036b99ac898f9fc6b6f420a6a7941|.|cmake:retro-hatari|-DENABLE_LIBRETRO=ON -DLIBRETRO_STATIC=ON -DENABLE_HATARI=OFF -DENABLE_TOOLS=OFF|-U__FreeBSD__ -D__linux__=1
 squirreljme|SquirrelJME/SquirrelJME|f297124c2bd48d59aeaf79802dc713c927561752|nanocoat|cmake:squirreljme_libretro|-DLIBRETRO_REALLY_STATIC=ON|-U__FreeBSD__ -D__linux__=1
-ppsspp|hrydgard/ppsspp|5116eb3416142fde2efa8252701d5e893cb9bbe8|libretro|Makefile|platform=unix-gles TARGET_ARCH=x86_64|-U__FreeBSD__ -D__linux__=1 -include sys/ioctl.h -DZDICT_QSORT=0
+ppsspp|hrydgard/ppsspp|5116eb3416142fde2efa8252701d5e893cb9bbe8|libretro|Makefile|platform=unix-gles TARGET_ARCH=x86_64|-U__FreeBSD__ -D__linux__=1 -DFIONREAD=0x4004667f -DZDICT_QSORT=0
