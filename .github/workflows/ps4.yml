@@ -32,7 +32,7 @@ jobs:
         run: $RA/ps4-build/toolchain.sh
       - run: $RA/ps4-build/build-app.sh
       - run: $RA/ps4-build/package.sh menu
-      - run: tar -C /home/runner -c --exclude=w/ra/.git --exclude=w/ps4/release --exclude=w/ps4/pkg-menu w | zstd -T0 -q -o base.tar.zst; ls -la base.tar.zst
+      - run: tar -C /home/runner -c --exclude=w/ps4/release --exclude=w/ps4/pkg-menu w | zstd -T0 -q -o base.tar.zst; ls -la base.tar.zst
       - uses: actions/upload-artifact@v4
         with: {name: base, path: base.tar.zst, compression-level: 0, retention-days: 1}
       - uses: actions/upload-artifact@v4

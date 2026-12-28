@@ -44,7 +44,7 @@ mednafen_saturn|libretro/beetle-saturn-libretro|863e8760cc0a5017419b693821b18b12
 pcsx_rearmed|libretro/pcsx_rearmed|e18c57469424764a191275868fa292da5899cb42|.|Makefile.libretro|DYNAREC=|
 yabause|libretro/yabause|80f30ebb54f5799b5eab577cef4fffb94c9f5ece|yabause/src/libretro|Makefile||
 desmume|libretro/desmume|95b4d798731caa809125b6c3c11d17cc332ff6ef|desmume/src/frontend/libretro|Makefile.libretro|DESMUME_JIT=0|
-dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretro|Makefile||-DF_GETFD=1 -DF_SETFD=2 -DFD_CLOEXEC=1
+dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretro|Makefile||-include fcntl.h -include endian.h
 fbalpha2012_cps1|libretro/fbalpha2012_cps1|5542c1848ef81e92db311193b01dc349bc29d7cc|.|Makefile||
 fbalpha2012_cps2|libretro/fbalpha2012_cps2|e3f3ae46f120228b74d41e2b2862f1fbf1d7eb5b|.|Makefile||
 fbalpha2012_neogeo|libretro/fbalpha2012_neogeo|e092097037d494c50d17c5144a2758d68538061b|.|Makefile||
@@ -68,5 +68,4 @@ vice_xvic|libretro/vice-libretro|cd72607de795d70fee50b77b8ada053c7847ef55|.|Make
 dosbox_svn|libretro/dosbox-svn|cde336e86fb71a036a560912f6fa19aa6aa3ac41|libretro|Makefile.libretro|WITH_DYNAREC= WITH_FAKE_SDL=1 WITH_IPX=0|-DWITH_FAKE_SDL
 mame2010|libretro/mame2010-libretro|16a9093cf0fded4895c035e7fb01e88f38eaf08d|.|Makefile|VRENDER=soft|
 mame2015|libretro/mame2015-libretro|7adbf440d5f554097f58f8c6ebb673adc4320a31|.|Makefile||
-scummvm|libretro/scummvm|9ca99835452ed8a1c2ef22d6e30a4795e5417877|.|Makefile||
-flycast|libretro/flycast|4bc5ea6c68eac5b9743298cb2c1e3abb7920c71f|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_OIT=0|
+scummvm|libretro/scummvm|9ca99835452ed8a1c2ef22d6e30a4795e5417877|backends/platform/libretro|Makefile||

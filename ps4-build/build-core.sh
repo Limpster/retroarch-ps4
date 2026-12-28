@@ -3,7 +3,8 @@
 set -o pipefail; . "$(dirname "$0")/env.sh"; n=$1; fail(){ echo "::error::$n: $1"; exit 1; }
 IFS='|' read -r _ repo sha dir mk args XF < <(grep "^$n|" "$HERE/cores.txt") || fail "not in cores.txt"
 export XFLAGS=$XF; S=$ROOT/src/$n; L=$ROOT/$n.log
-fetch "$repo" "$sha" "$S" || fail "fetch"
+fetch "$repo" "$sha" "$S"; [ -d "$S/$dir" ] || fail "fetch"
+sleep 1; touch "$ROOT/$n.start"
 python3 "$HERE/patch.py" "$n" "$S"; cd "$S/$dir" || fail "no directory $dir"
 if [ "$mk" = cmake ]; then
   mkdir -p "$S/_b"; cd "$S/_b"; cmake .. -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_BUILD_TYPE=Release \
@@ -11,7 +12,7 @@ if [ "$mk" = cmake ]; then
 else make -k -f "$mk" -j"$J" platform=unix STATIC_LINKING=0 CC="$HERE/occ" CXX="$HERE/ocxx" AR=llvm-ar $args >"$L" 2>&1; fi
 grep -E 'error:' "$L" | grep -v 'linker command' | sort | uniq -c | sort -rn | head -25
 [ "$n" = mupen64plus ] && rm -f "$S/libretro-common/glsym/glsym_es2.o"
-find "$S" \( -name '*.o' -o -name '*.obj' \) -size +0 -not -path '*minhook*' | sort > "$ROOT/$n.objs"; echo "$ROOT/stubs.o" >> "$ROOT/$n.objs"
+find "$S" \( -name '*.o' -o -name '*.obj' \) -size +0 -newer "$ROOT/$n.start" -not -path '*minhook*' -not -path '*CompilerId*' | sort > "$ROOT/$n.objs"; echo "$ROOT/stubs.o" >> "$ROOT/$n.objs"
 cd "$ROOT"; ld.bfd -m elf_x86_64 -r -d --force-group-allocation -z noexecstack "@$n.objs" -o "$n.o" 2>"$L.ld" || { grep -v warning "$L.ld" | head -20; fail "partial link"; }
 # Hide everything but the libretro API so a core cannot clash with RetroArch.
 llvm-objcopy --keep-global-symbols="$HERE/keep.txt" "$n.o"; rm -f "$n.a"; llvm-ar rcs "$n.a" "$n.o"; rm -f "$n.o"
