@@ -24,18 +24,17 @@
 #include "../../wiiu/wiiu_dbg.h"
 #include "../../wiiu/system/memory.h"
 
-#include "../../retroarch.h"
+#include "../audio_driver.h"
 
 typedef struct
 {
    AXMVoice* mvoice;
    uint16_t* buffer_l;
    uint16_t* buffer_r;
-   bool nonblock;
-
+   OSSpinLock spinlock;
    uint32_t pos;
    uint32_t written;
-   OSSpinLock spinlock;
+   bool nonblock;
 } ax_audio_t;
 
 /* 3072 samples main buffer, 64ms total */
@@ -177,38 +176,40 @@ static int ax_audio_limit(int in)
 
 static bool ax_audio_start(void* data, bool is_shutdown)
 {
-   ax_audio_t* ax = (ax_audio_t*)data;
-
    /* Prevents restarting audio when the menu
     * is toggled off on shutdown */
-   if (is_shutdown)
-      return true;
-
-   /* Set back to playing on enough buffered data */
-   if (ax->written > AX_AUDIO_SAMPLE_LOAD)
+   if (!is_shutdown)
    {
-      AXSetMultiVoiceCurrentOffset(ax->mvoice, ax_audio_limit(ax->pos - ax->written));
-      AXSetMultiVoiceState(ax->mvoice, AX_VOICE_STATE_PLAYING);
+      ax_audio_t* ax = (ax_audio_t*)data;
+      /* Set back to playing on enough buffered data */
+      if (ax->written > AX_AUDIO_SAMPLE_LOAD)
+      {
+         AXSetMultiVoiceCurrentOffset(ax->mvoice,
+               ax_audio_limit(ax->pos - ax->written));
+         AXSetMultiVoiceState(ax->mvoice, AX_VOICE_STATE_PLAYING);
+      }
    }
 
    return true;
 }
 
-static ssize_t ax_audio_write(void* data, const void* buf, size_t size)
+static ssize_t ax_audio_write(void* data, const void* buf, size_t len)
 {
-   uint32_t i;
    size_t count_avail  = 0;
-   ax_audio_t* ax      = (ax_audio_t*)data;
-   const uint16_t* src = buf;
-   size_t count        = size >> 2;
+   ax_audio_t *ax      = (ax_audio_t*)data;
+   const uint16_t *src = buf;
+   size_t count        = len >> 2;
 
-   if (!size || (size & 0x3))
+   if (!len || (len & 0x3))
       return 0;
 
    if (count > AX_AUDIO_MAX_FREE)
-      count = AX_AUDIO_MAX_FREE;
+      count            = AX_AUDIO_MAX_FREE;
 
-   count_avail = ((ax->written > AX_AUDIO_MAX_FREE) ? 0 : (AX_AUDIO_MAX_FREE - ax->written));
+   count_avail         = (
+         (ax->written > AX_AUDIO_MAX_FREE)
+         ? 0
+         : (AX_AUDIO_MAX_FREE - ax->written));
 
    if (ax->nonblock)
    {
@@ -219,7 +220,7 @@ static ssize_t ax_audio_write(void* data, const void* buf, size_t size)
    else if (count_avail < count)
    {
       /* Sync, wait for free memory */
-      while(AXIsMultiVoiceRunning(ax->mvoice) && (count_avail < count))
+      while (AXIsMultiVoiceRunning(ax->mvoice) && (count_avail < count))
       {
          OSYieldThread(); /* Gives threads with same priority time to run */
          count_avail = (ax->written > AX_AUDIO_MAX_FREE ? 0 : (AX_AUDIO_MAX_FREE - ax->written));
@@ -233,10 +234,11 @@ static ssize_t ax_audio_write(void* data, const void* buf, size_t size)
    /* make sure we have input size */
    if (count > 0)
    {
+      size_t i;
       /* write in new data */
       size_t start_pos    = ax->pos;
       int flush_p2_needed = 0;
-      int flush_p2       = 0;
+      int flush_p2        = 0;
 
       for (i = 0; i < (count << 1); i += 2)
       {
@@ -248,7 +250,7 @@ static ssize_t ax_audio_write(void* data, const void* buf, size_t size)
          if (ax->pos == 0)
          {
             flush_p2_needed = 1;
-            flush_p2       = ((count << 1) - i);
+            flush_p2        = ((count << 1) - i);
             DCStoreRangeNoSync(ax->buffer_l + start_pos,
                   (AX_AUDIO_COUNT - start_pos) << 1);
             DCStoreRangeNoSync(ax->buffer_r + start_pos, (AX_AUDIO_COUNT - start_pos) << 1);
@@ -301,24 +303,17 @@ static void ax_audio_set_nonblock_state(void* data, bool state)
       ax->nonblock = state;
 }
 
-static bool ax_audio_use_float(void* data)
-{
-   (void)data;
-   return false;
-}
+static bool ax_audio_use_float(void* data) { return false; }
 
 static size_t ax_audio_write_avail(void* data)
 {
    ax_audio_t* ax = (ax_audio_t*)data;
-
    size_t ret = AX_AUDIO_COUNT - ax->written;
-
    return (ret < AX_AUDIO_SAMPLE_COUNT ? 0 : ret);
 }
 
 static size_t ax_audio_buffer_size(void* data)
 {
-   (void)data;
    return AX_AUDIO_COUNT;
 }
 
@@ -335,6 +330,6 @@ audio_driver_t audio_ax =
    "AX",
    NULL, /* device_list_new */
    NULL, /* device_list_free */
-   NULL, /* write_avail */
-   NULL, /* buffer_size */
+   ax_audio_write_avail,
+   ax_audio_buffer_size,
 };

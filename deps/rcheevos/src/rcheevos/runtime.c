@@ -1,5 +1,7 @@
-#include "internal.h"
+#include "rc_runtime.h"
+#include "rc_internal.h"
 
+#include "../rc_compat.h"
 #include "../rhash/md5.h"
 
 #include <stdlib.h>
@@ -7,17 +9,58 @@
 
 #define RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE 256
 
+/* ===== natvis extensions ===== */
+
+typedef struct __rc_runtime_trigger_list_t { rc_runtime_t runtime; } __rc_runtime_trigger_list_t;
+typedef struct __rc_runtime_lboard_list_t { rc_runtime_t runtime; } __rc_runtime_lboard_list_t;
+
+static void rc_runtime_natvis_helper(const rc_runtime_event_t* runtime_event)
+{
+  struct natvis_extensions {
+    __rc_runtime_trigger_list_t trigger_list;
+    __rc_runtime_lboard_list_t lboard_list;
+  } natvis;
+
+  memset(&natvis, 0, sizeof(natvis));
+  (void)runtime_event;
+
+  natvis.lboard_list.runtime.lboard_count = 0;
+}
+
+/* ============================= */
+
+rc_runtime_t* rc_runtime_alloc(void) {
+  rc_runtime_t* self;
+
+  /* create a reference to rc_runtime_natvis_helper so the extensions get compiled in. */
+  rc_runtime_event_handler_t unused = &rc_runtime_natvis_helper;
+  (void)unused;
+
+  self = (rc_runtime_t*)malloc(sizeof(rc_runtime_t));
+
+  if (self) {
+    rc_runtime_init(self);
+    self->owns_self = 1;
+  }
+
+  return self;
+}
+
 void rc_runtime_init(rc_runtime_t* self) {
   memset(self, 0, sizeof(rc_runtime_t));
-  self->next_memref = &self->memrefs;
+
+  self->memrefs = (rc_memrefs_t*)malloc(sizeof(*self->memrefs));
+  rc_memrefs_init(self->memrefs);
 }
 
 void rc_runtime_destroy(rc_runtime_t* self) {
-  unsigned i;
+  uint32_t i;
 
   if (self->triggers) {
-    for (i = 0; i < self->trigger_count; ++i)
-      free(self->triggers[i].buffer);
+    for (i = 0; i < self->trigger_count; ++i) {
+      if (self->triggers[i].buffer)
+        free(self->triggers[i].buffer);
+    }
 
     free(self->triggers);
     self->triggers = NULL;
@@ -26,55 +69,47 @@ void rc_runtime_destroy(rc_runtime_t* self) {
   }
 
   if (self->lboards) {
+    for (i = 0; i < self->lboard_count; ++i) {
+      if (self->lboards[i].buffer)
+        free(self->lboards[i].buffer);
+    }
+
     free(self->lboards);
     self->lboards = NULL;
 
     self->lboard_count = self->lboard_capacity = 0;
   }
 
-  while (self->richpresence) {
-    rc_runtime_richpresence_t* previous = self->richpresence->previous;
-
-    free(self->richpresence->buffer);
+  if (self->richpresence) {
+    if (self->richpresence->buffer)
+      free(self->richpresence->buffer);
     free(self->richpresence);
-    self->richpresence = previous;
   }
 
-  if (self->richpresence_display_buffer) {
-    free(self->richpresence_display_buffer);
-    self->richpresence_display_buffer = NULL;
-  }
+  if (self->memrefs)
+    rc_memrefs_destroy(self->memrefs);
 
-  self->next_memref = 0;
-  self->memrefs = 0;
+  if (self->owns_self)
+    free(self);
 }
 
-static void rc_runtime_checksum(const char* memaddr, unsigned char* md5) {
+void rc_runtime_checksum(const char* memaddr, uint8_t* md5) {
   md5_state_t state;
   md5_init(&state);
   md5_append(&state, (unsigned char*)memaddr, (int)strlen(memaddr));
   md5_finish(&state, md5);
 }
 
-static void rc_runtime_deactivate_trigger_by_index(rc_runtime_t* self, unsigned index) {
-  if (self->triggers[index].owns_memrefs) {
-    /* if the trigger has one or more memrefs in its buffer, we can't free the buffer.
-     * just null out the trigger so the runtime processor will skip it
-     */
-    rc_reset_trigger(self->triggers[index].trigger);
-    self->triggers[index].trigger = NULL;
-  }
-  else {
-    /* trigger doesn't own any memrefs, go ahead and free it, then replace it with the last trigger */
-    free(self->triggers[index].buffer);
+static void rc_runtime_deactivate_trigger_by_index(rc_runtime_t* self, uint32_t index) {
+  /* free the trigger, then replace it with the last trigger */
+  free(self->triggers[index].buffer);
 
-    if (--self->trigger_count > index)
-      memcpy(&self->triggers[index], &self->triggers[self->trigger_count], sizeof(rc_runtime_trigger_t));
-  }
+  if (--self->trigger_count > index)
+    memcpy(&self->triggers[index], &self->triggers[self->trigger_count], sizeof(rc_runtime_trigger_t));
 }
 
-void rc_runtime_deactivate_achievement(rc_runtime_t* self, unsigned id) {
-  unsigned i;
+void rc_runtime_deactivate_achievement(rc_runtime_t* self, uint32_t id) {
+  uint32_t i;
 
   for (i = 0; i < self->trigger_count; ++i) {
     if (self->triggers[i].id == id && self->triggers[i].trigger != NULL)
@@ -82,14 +117,18 @@ void rc_runtime_deactivate_achievement(rc_runtime_t* self, unsigned id) {
   }
 }
 
-int rc_runtime_activate_achievement(rc_runtime_t* self, unsigned id, const char* memaddr, lua_State* L, int funcs_idx) {
+int rc_runtime_activate_achievement(rc_runtime_t* self, uint32_t id, const char* memaddr, void* unused_L, int unused_funcs_idx) {
   void* trigger_buffer;
   rc_trigger_t* trigger;
-  rc_parse_state_t parse;
-  unsigned char md5[16];
-  int size;
-  char owns_memref;
-  unsigned i;
+  rc_runtime_trigger_t* runtime_trigger;
+  rc_preparse_state_t preparse;
+  const char* preparse_memaddr = memaddr;
+  uint8_t md5[16];
+  int32_t size;
+  uint32_t i;
+
+  (void)unused_L;
+  (void)unused_funcs_idx;
 
   if (memaddr == NULL)
     return RC_INVALID_MEMORY_OPERAND;
@@ -120,7 +159,7 @@ int rc_runtime_activate_achievement(rc_runtime_t* self, unsigned id, const char*
     if (self->triggers[i].id == id && memcmp(self->triggers[i].md5, md5, 16) == 0) {
       /* retrieve the trigger pointer from the buffer */
       size = 0;
-      trigger = (rc_trigger_t*)rc_alloc(self->triggers[i].buffer, &size, sizeof(rc_trigger_t), RC_ALIGNOF(rc_trigger_t), 0);
+      trigger = (rc_trigger_t*)rc_alloc(self->triggers[i].buffer, &size, sizeof(rc_trigger_t), RC_ALIGNOF(rc_trigger_t), NULL, -1);
       self->triggers[i].trigger = trigger;
 
       rc_reset_trigger(trigger);
@@ -129,7 +168,12 @@ int rc_runtime_activate_achievement(rc_runtime_t* self, unsigned id, const char*
   }
 
   /* item has not been previously registered, determine how much space we need for it, and allocate it */
-  size = rc_trigger_size(memaddr);
+  rc_init_preparse_state(&preparse);
+  preparse.parse.existing_memrefs = self->memrefs;
+  trigger = RC_ALLOC(rc_trigger_t, &preparse.parse);
+  rc_parse_trigger_internal(trigger, &preparse_memaddr, &preparse.parse);
+
+  size = preparse.parse.offset;
   if (size < 0)
     return size;
 
@@ -138,25 +182,15 @@ int rc_runtime_activate_achievement(rc_runtime_t* self, unsigned id, const char*
     return RC_OUT_OF_MEMORY;
 
   /* populate the item, using the communal memrefs pool */
-  rc_init_parse_state(&parse, trigger_buffer, L, funcs_idx);
-  parse.first_memref = &self->memrefs;
-  trigger = RC_ALLOC(rc_trigger_t, &parse);
-  rc_parse_trigger_internal(trigger, &memaddr, &parse);
-  rc_destroy_parse_state(&parse);
+  rc_reset_parse_state(&preparse.parse, trigger_buffer);
+  rc_preparse_reserve_memrefs(&preparse, self->memrefs);
+  trigger = RC_ALLOC(rc_trigger_t, &preparse.parse);
+  rc_parse_trigger_internal(trigger, &memaddr, &preparse.parse);
+  rc_destroy_preparse_state(&preparse);
 
-  if (parse.offset < 0) {
+  if (preparse.parse.offset < 0) {
     free(trigger_buffer);
-    *self->next_memref = NULL; /* disassociate any memrefs allocated by the failed parse */
-    return parse.offset;
-  }
-
-  /* if at least one memref was allocated within the trigger, we can't free the buffer when the trigger is deactivated */
-  owns_memref = (*self->next_memref != NULL);
-  if (owns_memref) {
-    /* advance through the new memrefs so we're ready for the next allocation */
-    do {
-      self->next_memref = &(*self->next_memref)->next;
-    } while (*self->next_memref != NULL);
+    return preparse.parse.offset;
   }
 
   /* grow the trigger buffer if necessary */
@@ -166,25 +200,31 @@ int rc_runtime_activate_achievement(rc_runtime_t* self, unsigned id, const char*
       self->triggers = (rc_runtime_trigger_t*)malloc(self->trigger_capacity * sizeof(rc_runtime_trigger_t));
     else
       self->triggers = (rc_runtime_trigger_t*)realloc(self->triggers, self->trigger_capacity * sizeof(rc_runtime_trigger_t));
+
+    if (!self->triggers) {
+      free(trigger_buffer);
+      return RC_OUT_OF_MEMORY;
+    }
   }
 
   /* assign the new trigger */
-  self->triggers[self->trigger_count].id = id;
-  self->triggers[self->trigger_count].trigger = trigger;
-  self->triggers[self->trigger_count].buffer = trigger_buffer;
-  memcpy(self->triggers[self->trigger_count].md5, md5, 16);
-  self->triggers[self->trigger_count].owns_memrefs = owns_memref;
+  runtime_trigger = &self->triggers[self->trigger_count];
+  runtime_trigger->id = id;
+  runtime_trigger->trigger = trigger;
+  runtime_trigger->buffer = trigger_buffer;
+  runtime_trigger->invalid_memref = NULL;
+  memcpy(runtime_trigger->md5, md5, 16);
+  runtime_trigger->serialized_size = 0;
   ++self->trigger_count;
 
   /* reset it, and return it */
-  trigger->memrefs = NULL;
   rc_reset_trigger(trigger);
   return RC_OK;
 }
 
-rc_trigger_t* rc_runtime_get_achievement(const rc_runtime_t* self, unsigned id)
+rc_trigger_t* rc_runtime_get_achievement(const rc_runtime_t* self, uint32_t id)
 {
-  unsigned i;
+  uint32_t i;
 
   for (i = 0; i < self->trigger_count; ++i) {
     if (self->triggers[i].id == id && self->triggers[i].trigger != NULL)
@@ -194,25 +234,66 @@ rc_trigger_t* rc_runtime_get_achievement(const rc_runtime_t* self, unsigned id)
   return NULL;
 }
 
-static void rc_runtime_deactivate_lboard_by_index(rc_runtime_t* self, unsigned index) {
-  if (self->lboards[index].owns_memrefs) {
-    /* if the lboard has one or more memrefs in its buffer, we can't free the buffer.
-     * just null out the lboard so the runtime processor will skip it
-     */
-    rc_reset_lboard(self->lboards[index].lboard);
-    self->lboards[index].lboard = NULL;
+int rc_runtime_get_achievement_measured(const rc_runtime_t* runtime, uint32_t id, unsigned* measured_value, unsigned* measured_target)
+{
+  const rc_trigger_t* trigger = rc_runtime_get_achievement(runtime, id);
+  if (!measured_value || !measured_target)
+    return 0;
+
+  if (!trigger) {
+    *measured_value = *measured_target = 0;
+    return 0;
+  }
+
+  if (rc_trigger_state_active(trigger->state)) {
+    *measured_value = (trigger->measured_value == RC_MEASURED_UNKNOWN) ? 0 : trigger->measured_value;
+    *measured_target = trigger->measured_target;
   }
   else {
-    /* lboard doesn't own any memrefs, go ahead and free it, then replace it with the last lboard */
-    free(self->lboards[index].buffer);
-
-    if (--self->lboard_count > index)
-      memcpy(&self->lboards[index], &self->lboards[self->lboard_count], sizeof(rc_runtime_lboard_t));
+    /* don't report measured information for inactive triggers */
+    *measured_value = *measured_target = 0;
   }
+
+  return 1;
 }
 
-void rc_runtime_deactivate_lboard(rc_runtime_t* self, unsigned id) {
-  unsigned i;
+int rc_runtime_format_achievement_measured(const rc_runtime_t* runtime, uint32_t id, char* buffer, size_t buffer_size)
+{
+  const rc_trigger_t* trigger = rc_runtime_get_achievement(runtime, id);
+  uint32_t value;
+  if (!buffer || !buffer_size)
+    return 0;
+
+  if (!trigger || /* no trigger */
+      trigger->measured_target == 0 || /* not measured */
+      !rc_trigger_state_active(trigger->state)) { /* don't report measured value for inactive triggers */
+    *buffer = '\0';
+    return 0;
+  }
+
+  /* cap the value at the target so we can count past the target: "107 >= 100" */
+  value = (trigger->measured_value == RC_MEASURED_UNKNOWN) ? 0 : trigger->measured_value;
+  if (value > trigger->measured_target)
+    value = trigger->measured_target;
+
+  if (trigger->measured_as_percent) {
+    const uint32_t percent = (uint32_t)(((unsigned long long)value * 100) / trigger->measured_target);
+    return snprintf(buffer, buffer_size, "%u%%", percent);
+  }
+
+  return snprintf(buffer, buffer_size, "%u/%u", value, trigger->measured_target);
+}
+
+static void rc_runtime_deactivate_lboard_by_index(rc_runtime_t* self, uint32_t index) {
+  /* free the lboard, then replace it with the last lboard */
+  free(self->lboards[index].buffer);
+
+  if (--self->lboard_count > index)
+    memcpy(&self->lboards[index], &self->lboards[self->lboard_count], sizeof(rc_runtime_lboard_t));
+}
+
+void rc_runtime_deactivate_lboard(rc_runtime_t* self, uint32_t id) {
+  uint32_t i;
 
   for (i = 0; i < self->lboard_count; ++i) {
     if (self->lboards[i].id == id && self->lboards[i].lboard != NULL)
@@ -220,14 +301,17 @@ void rc_runtime_deactivate_lboard(rc_runtime_t* self, unsigned id) {
   }
 }
 
-int rc_runtime_activate_lboard(rc_runtime_t* self, unsigned id, const char* memaddr, lua_State* L, int funcs_idx) {
+int rc_runtime_activate_lboard(rc_runtime_t* self, uint32_t id, const char* memaddr, void* unused_L, int unused_funcs_idx) {
   void* lboard_buffer;
-  unsigned char md5[16];
+  uint8_t md5[16];
   rc_lboard_t* lboard;
-  rc_parse_state_t parse;
-  int size;
-  char owns_memref;
-  unsigned i;
+  rc_preparse_state_t preparse;
+  rc_runtime_lboard_t* runtime_lboard;
+  int32_t size;
+  uint32_t i;
+
+  (void)unused_L;
+  (void)unused_funcs_idx;
 
   if (memaddr == 0)
     return RC_INVALID_MEMORY_OPERAND;
@@ -258,7 +342,7 @@ int rc_runtime_activate_lboard(rc_runtime_t* self, unsigned id, const char* mema
     if (self->lboards[i].id == id && memcmp(self->lboards[i].md5, md5, 16) == 0) {
       /* retrieve the lboard pointer from the buffer */
       size = 0;
-      lboard = (rc_lboard_t*)rc_alloc(self->lboards[i].buffer, &size, sizeof(rc_lboard_t), RC_ALIGNOF(rc_lboard_t), 0);
+      lboard = (rc_lboard_t*)rc_alloc(self->lboards[i].buffer, &size, sizeof(rc_lboard_t), RC_ALIGNOF(rc_lboard_t), NULL, -1);
       self->lboards[i].lboard = lboard;
 
       rc_reset_lboard(lboard);
@@ -267,7 +351,12 @@ int rc_runtime_activate_lboard(rc_runtime_t* self, unsigned id, const char* mema
   }
 
   /* item has not been previously registered, determine how much space we need for it, and allocate it */
-  size = rc_lboard_size(memaddr);
+  rc_init_preparse_state(&preparse);
+  preparse.parse.existing_memrefs = self->memrefs;
+  lboard = RC_ALLOC(rc_lboard_t, &preparse.parse);
+  rc_parse_lboard_internal(lboard, memaddr, &preparse.parse);
+
+  size = preparse.parse.offset;
   if (size < 0)
     return size;
 
@@ -276,25 +365,15 @@ int rc_runtime_activate_lboard(rc_runtime_t* self, unsigned id, const char* mema
     return RC_OUT_OF_MEMORY;
 
   /* populate the item, using the communal memrefs pool */
-  rc_init_parse_state(&parse, lboard_buffer, L, funcs_idx);
-  lboard = RC_ALLOC(rc_lboard_t, &parse);
-  parse.first_memref = &self->memrefs;
-  rc_parse_lboard_internal(lboard, memaddr, &parse);
-  rc_destroy_parse_state(&parse);
+  rc_reset_parse_state(&preparse.parse, lboard_buffer);
+  rc_preparse_reserve_memrefs(&preparse, self->memrefs);
+  lboard = RC_ALLOC(rc_lboard_t, &preparse.parse);
+  rc_parse_lboard_internal(lboard, memaddr, &preparse.parse);
+  rc_destroy_preparse_state(&preparse);
 
-  if (parse.offset < 0) {
+  if (preparse.parse.offset < 0) {
     free(lboard_buffer);
-    *self->next_memref = NULL; /* disassociate any memrefs allocated by the failed parse */
-    return parse.offset;
-  }
-
-  /* if at least one memref was allocated within the trigger, we can't free the buffer when the trigger is deactivated */
-  owns_memref = (*self->next_memref != NULL);
-  if (owns_memref) {
-    /* advance through the new memrefs so we're ready for the next allocation */
-    do {
-      self->next_memref = &(*self->next_memref)->next;
-    } while (*self->next_memref != NULL);
+    return preparse.parse.offset;
   }
 
   /* grow the lboard buffer if necessary */
@@ -304,26 +383,31 @@ int rc_runtime_activate_lboard(rc_runtime_t* self, unsigned id, const char* mema
       self->lboards = (rc_runtime_lboard_t*)malloc(self->lboard_capacity * sizeof(rc_runtime_lboard_t));
     else
       self->lboards = (rc_runtime_lboard_t*)realloc(self->lboards, self->lboard_capacity * sizeof(rc_runtime_lboard_t));
+
+    if (!self->lboards) {
+      free(lboard_buffer);
+      return RC_OUT_OF_MEMORY;
+    }
   }
 
   /* assign the new lboard */
-  self->lboards[self->lboard_count].id = id;
-  self->lboards[self->lboard_count].value = 0;
-  self->lboards[self->lboard_count].lboard = lboard;
-  self->lboards[self->lboard_count].buffer = lboard_buffer;
-  memcpy(self->lboards[self->lboard_count].md5, md5, 16);
-  self->lboards[self->lboard_count].owns_memrefs = owns_memref;
-  ++self->lboard_count;
+  runtime_lboard = &self->lboards[self->lboard_count++];
+  runtime_lboard->id = id;
+  runtime_lboard->value = 0;
+  runtime_lboard->lboard = lboard;
+  runtime_lboard->buffer = lboard_buffer;
+  runtime_lboard->invalid_memref = NULL;
+  memcpy(runtime_lboard->md5, md5, 16);
+  runtime_lboard->serialized_size = 0;
 
   /* reset it, and return it */
-  lboard->memrefs = NULL;
   rc_reset_lboard(lboard);
   return RC_OK;
 }
 
-rc_lboard_t* rc_runtime_get_lboard(const rc_runtime_t* self, unsigned id)
+rc_lboard_t* rc_runtime_get_lboard(const rc_runtime_t* self, uint32_t id)
 {
-  unsigned i;
+  uint32_t i;
 
   for (i = 0; i < self->lboard_count; ++i) {
     if (self->lboards[i].id == id && self->lboards[i].lboard != NULL)
@@ -333,138 +417,181 @@ rc_lboard_t* rc_runtime_get_lboard(const rc_runtime_t* self, unsigned id)
   return NULL;
 }
 
-int rc_runtime_activate_richpresence(rc_runtime_t* self, const char* script, lua_State* L, int funcs_idx) {
+int rc_runtime_format_lboard_value(char* buffer, int size, int32_t value, int format)
+{
+  return rc_format_value(buffer, size, value, format);
+}
+
+int rc_runtime_activate_richpresence(rc_runtime_t* self, const char* script, void* unused_L, int unused_funcs_idx) {
   rc_richpresence_t* richpresence;
-  rc_runtime_richpresence_t* previous;
-  rc_richpresence_display_t* display;
-  rc_parse_state_t parse;
+  rc_preparse_state_t preparse;
+  uint8_t md5[16];
   int size;
+
+  (void)unused_L;
+  (void)unused_funcs_idx;
 
   if (script == NULL)
     return RC_MISSING_DISPLAY_STRING;
 
-  size = rc_richpresence_size(script);
+  rc_runtime_checksum(script, md5);
+
+  /* look for existing match */
+  if (self->richpresence && self->richpresence->richpresence && memcmp(self->richpresence->md5, md5, 16) == 0) {
+    /* unchanged. reset all of the conditions */
+    rc_reset_richpresence(self->richpresence->richpresence);
+
+    /* return success*/
+    return RC_OK;
+  }
+
+  /* no existing match found, parse script */
+  rc_init_preparse_state(&preparse);
+  preparse.parse.existing_memrefs = self->memrefs;
+  richpresence = RC_ALLOC(rc_richpresence_t, &preparse.parse);
+  preparse.parse.variables = &richpresence->values;
+  rc_parse_richpresence_internal(richpresence, script, &preparse.parse);
+
+  size = preparse.parse.offset;
   if (size < 0)
     return size;
 
-  if (!self->richpresence_display_buffer) {
-    self->richpresence_display_buffer = (char*)malloc(RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE * sizeof(char));
-    if (!self->richpresence_display_buffer)
-      return RC_OUT_OF_MEMORY;
-  }
-  self->richpresence_display_buffer[0] = '\0';
-
-  previous = self->richpresence;
-  if (previous) {
-    if (!previous->owns_memrefs) {
-      free(previous->buffer);
-      previous = previous->previous;
-    }
+  /* if there's a previous script, free it */
+  if (self->richpresence) {
+    free(self->richpresence->buffer);
+    free(self->richpresence);
   }
 
+  /* allocate and process the new script */
   self->richpresence = (rc_runtime_richpresence_t*)malloc(sizeof(rc_runtime_richpresence_t));
   if (!self->richpresence)
     return RC_OUT_OF_MEMORY;
 
-  self->richpresence->previous = previous;
-  self->richpresence->owns_memrefs = 0;
-  self->richpresence->buffer = malloc(size);
+  memcpy(self->richpresence->md5, md5, sizeof(md5));
 
+  self->richpresence->buffer = malloc(size);
   if (!self->richpresence->buffer)
     return RC_OUT_OF_MEMORY;
 
-  rc_init_parse_state(&parse, self->richpresence->buffer, L, funcs_idx);
-  self->richpresence->richpresence = richpresence = RC_ALLOC(rc_richpresence_t, &parse);
-  parse.first_memref = &self->memrefs;
-  rc_parse_richpresence_internal(richpresence, script, &parse);
-  rc_destroy_parse_state(&parse);
+  rc_reset_parse_state(&preparse.parse, self->richpresence->buffer);
+  rc_preparse_reserve_memrefs(&preparse, self->memrefs);
+  richpresence = RC_ALLOC(rc_richpresence_t, &preparse.parse);
+  preparse.parse.variables = &richpresence->values;
+  rc_parse_richpresence_internal(richpresence, script, &preparse.parse);
+  rc_destroy_preparse_state(&preparse);
 
-  if (parse.offset < 0) {
+  if (preparse.parse.offset < 0) {
     free(self->richpresence->buffer);
     free(self->richpresence);
-    self->richpresence = previous;
-    *self->next_memref = NULL; /* disassociate any memrefs allocated by the failed parse */
-    return parse.offset;
+    self->richpresence = NULL;
+    return preparse.parse.offset;
   }
-
-  /* if at least one memref was allocated within the rich presence, we can't free the buffer when the rich presence is deactivated */
-  self->richpresence->owns_memrefs = (*self->next_memref != NULL);
-  if (self->richpresence->owns_memrefs) {
-      /* advance through the new memrefs so we're ready for the next allocation */
-      do {
-          self->next_memref = &(*self->next_memref)->next;
-      } while (*self->next_memref != NULL);
-  }
-
-  richpresence->memrefs = NULL;
-  self->richpresence_update_timer = 0;
 
   if (!richpresence->first_display || !richpresence->first_display->display) {
-    /* non-existant rich presence, treat like static empty string */
-    *self->richpresence_display_buffer = '\0';
+    /* non-existant rich presence */
     self->richpresence->richpresence = NULL;
   }
-  else if (richpresence->first_display->next || /* has conditional display strings */
-      richpresence->first_display->display->next || /* has macros */
-      richpresence->first_display->display->value.conditions) { /* is only a macro */
-    /* dynamic rich presence - reset all of the conditions */
-    display = richpresence->first_display;
-    while (display != NULL) {
-      rc_reset_trigger(&display->trigger);
-      display = display->next;
-    }
-
-    rc_evaluate_richpresence(self->richpresence->richpresence, self->richpresence_display_buffer, RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE - 1, NULL, NULL, L);
-  }
   else {
-    /* static rich presence - copy the static string */
-    const char* src = richpresence->first_display->display->text;
-    char* dst = self->richpresence_display_buffer;
-    const char* end = dst + RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE - 1;
-    while (*src && dst < end)
-      *dst++ = *src++;
-    *dst = '\0';
-
-    /* by setting self->richpresence to null, it won't be evaluated in do_frame() */
-    self->richpresence = NULL;
+    /* reset all of the conditions */
+    rc_reset_richpresence(richpresence);
+    self->richpresence->richpresence = richpresence;
   }
 
   return RC_OK;
 }
 
-const char* rc_runtime_get_richpresence(const rc_runtime_t* self)
-{
-  if (self->richpresence_display_buffer)
-    return self->richpresence_display_buffer;
+int rc_runtime_get_richpresence(const rc_runtime_t* self, char* buffer, size_t buffersize, rc_runtime_peek_t peek, void* peek_ud, void* unused_L) {
+  if (self->richpresence && self->richpresence->richpresence)
+    return rc_get_richpresence_display_string(self->richpresence->richpresence, buffer, buffersize, peek, peek_ud, unused_L);
 
-  return "";
+  *buffer = '\0';
+  return 0;
 }
 
-void rc_runtime_do_frame(rc_runtime_t* self, rc_runtime_event_handler_t event_handler, rc_peek_t peek, void* ud, lua_State* L) {
+void rc_runtime_do_frame(rc_runtime_t* self, rc_runtime_event_handler_t event_handler, rc_runtime_peek_t peek, void* ud, void* unused_L) {
   rc_runtime_event_t runtime_event;
-  unsigned i;
+  int i;
 
   runtime_event.value = 0;
 
   rc_update_memref_values(self->memrefs, peek, ud);
 
-  for (i = 0; i < self->trigger_count; ++i) {
+  for (i = self->trigger_count - 1; i >= 0; --i) {
     rc_trigger_t* trigger = self->triggers[i].trigger;
-    int trigger_state;
+    int old_state, new_state;
+    uint32_t old_measured_value;
 
     if (!trigger)
       continue;
 
-    trigger_state = trigger->state;
+    if (self->triggers[i].invalid_memref) {
+      runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_DISABLED;
+      runtime_event.id = self->triggers[i].id;
+      runtime_event.value = self->triggers[i].invalid_memref->address;
 
-    switch (rc_evaluate_trigger(trigger, peek, ud, L))
-    {
-      case RC_TRIGGER_STATE_RESET:
-        runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_RESET;
-        runtime_event.id = self->triggers[i].id;
+      trigger->state = RC_TRIGGER_STATE_DISABLED;
+      self->triggers[i].invalid_memref = NULL;
+
+      event_handler(&runtime_event);
+
+      runtime_event.value = 0; /* achievement loop expects this to stay at 0 */
+      continue;
+    }
+
+    old_measured_value = trigger->measured_value;
+    old_state = trigger->state;
+    new_state = rc_evaluate_trigger(trigger, peek, ud, unused_L);
+
+    /* trigger->state doesn't actually change to RESET, RESET just serves as a notification.
+     * handle the notification, then look at the actual state */
+    if (new_state == RC_TRIGGER_STATE_RESET) {
+      runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_RESET;
+      runtime_event.id = self->triggers[i].id;
+      event_handler(&runtime_event);
+
+      new_state = trigger->state;
+    }
+
+    /* if the measured value changed and the achievement hasn't triggered, send a notification */
+    if (trigger->measured_value != old_measured_value && old_measured_value != RC_MEASURED_UNKNOWN &&
+        trigger->measured_target != 0 && trigger->measured_value <= trigger->measured_target &&
+        new_state != RC_TRIGGER_STATE_TRIGGERED &&
+        new_state != RC_TRIGGER_STATE_INACTIVE && new_state != RC_TRIGGER_STATE_WAITING) {
+
+      runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_PROGRESS_UPDATED;
+      runtime_event.id = self->triggers[i].id;
+
+      if (trigger->measured_as_percent) {
+        /* if reporting measured value as a percentage, only send the notification if the percentage changes */
+        const int32_t old_percent = (int32_t)(((unsigned long long)old_measured_value * 100) / trigger->measured_target);
+        const int32_t new_percent = (int32_t)(((unsigned long long)trigger->measured_value * 100) / trigger->measured_target);
+        if (old_percent != new_percent) {
+          runtime_event.value = new_percent;
+          event_handler(&runtime_event);
+        }
+      }
+      else {
+        runtime_event.value = trigger->measured_value;
         event_handler(&runtime_event);
-        break;
+      }
 
+      runtime_event.value = 0; /* achievement loop expects this to stay at 0 */
+    }
+
+    /* if the state hasn't changed, there won't be any events raised */
+    if (new_state == old_state)
+      continue;
+
+    /* raise an UNPRIMED event when changing from PRIMED to anything else */
+    if (old_state == RC_TRIGGER_STATE_PRIMED) {
+      runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_UNPRIMED;
+      runtime_event.id = self->triggers[i].id;
+      event_handler(&runtime_event);
+    }
+
+    /* raise events for each of the possible new states */
+    switch (new_state)
+    {
       case RC_TRIGGER_STATE_TRIGGERED:
         runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_TRIGGERED;
         runtime_event.id = self->triggers[i].id;
@@ -472,23 +599,21 @@ void rc_runtime_do_frame(rc_runtime_t* self, rc_runtime_event_handler_t event_ha
         break;
 
       case RC_TRIGGER_STATE_PAUSED:
-        if (trigger_state != RC_TRIGGER_STATE_PAUSED) {
-          runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_PAUSED;
-          runtime_event.id = self->triggers[i].id;
-          event_handler(&runtime_event);
-        }
+        runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_PAUSED;
+        runtime_event.id = self->triggers[i].id;
+        event_handler(&runtime_event);
         break;
 
       case RC_TRIGGER_STATE_PRIMED:
-        if (trigger_state != RC_TRIGGER_STATE_PRIMED) {
-          runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_PRIMED;
-          runtime_event.id = self->triggers[i].id;
-          event_handler(&runtime_event);
-        }
+        runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_PRIMED;
+        runtime_event.id = self->triggers[i].id;
+        event_handler(&runtime_event);
         break;
 
       case RC_TRIGGER_STATE_ACTIVE:
-        if (trigger_state != RC_TRIGGER_STATE_ACTIVE) {
+        /* only raise ACTIVATED event when transitioning from an inactive state.
+         * note that inactive in this case means active but cannot trigger. */
+        if (old_state == RC_TRIGGER_STATE_WAITING || old_state == RC_TRIGGER_STATE_PAUSED) {
           runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_ACTIVATED;
           runtime_event.id = self->triggers[i].id;
           event_handler(&runtime_event);
@@ -497,15 +622,27 @@ void rc_runtime_do_frame(rc_runtime_t* self, rc_runtime_event_handler_t event_ha
     }
   }
 
-  for (i = 0; i < self->lboard_count; ++i) {
+  for (i = self->lboard_count - 1; i >= 0; --i) {
     rc_lboard_t* lboard = self->lboards[i].lboard;
     int lboard_state;
 
     if (!lboard)
       continue;
 
+    if (self->lboards[i].invalid_memref) {
+      runtime_event.type = RC_RUNTIME_EVENT_LBOARD_DISABLED;
+      runtime_event.id = self->lboards[i].id;
+      runtime_event.value = self->lboards[i].invalid_memref->address;
+
+      lboard->state = RC_LBOARD_STATE_DISABLED;
+      self->lboards[i].invalid_memref = NULL;
+
+      event_handler(&runtime_event);
+      continue;
+    }
+
     lboard_state = lboard->state;
-    switch (rc_evaluate_lboard(lboard, &runtime_event.value, peek, ud, L))
+    switch (rc_evaluate_lboard(lboard, &runtime_event.value, peek, ud, unused_L))
     {
       case RC_LBOARD_STATE_STARTED: /* leaderboard is running */
         if (lboard_state != RC_LBOARD_STATE_STARTED) {
@@ -542,32 +679,12 @@ void rc_runtime_do_frame(rc_runtime_t* self, rc_runtime_event_handler_t event_ha
     }
   }
 
-  if (self->richpresence && self->richpresence->richpresence) {
-    if (self->richpresence_update_timer == 0) {
-      /* generate into a temporary buffer so we don't get a partially updated string if it's read while its being updated */
-      char buffer[RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE];
-      int len = rc_evaluate_richpresence(self->richpresence->richpresence, buffer, RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE - 1, peek, ud, L);
-
-      /* copy into the real buffer - write the 0 terminator first to ensure reads don't overflow the buffer */
-      if (len > 0) {
-        buffer[RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE - 1] = '\0';
-        memcpy(self->richpresence_display_buffer, buffer, RC_RICHPRESENCE_DISPLAY_BUFFER_SIZE);
-      }
-
-      /* schedule the next update for 60 frames later - most systems use a 60 fps framerate (some use more 50 or 75)
-       * since we're only sending to the server every two minutes, that's only every 7200 frames while active, which
-       * is evenly divisible by 50, 60, and 75.
-       */
-      self->richpresence_update_timer = 59;
-    }
-    else {
-      self->richpresence_update_timer--;
-    }
-  }
+  if (self->richpresence && self->richpresence->richpresence)
+    rc_update_richpresence(self->richpresence->richpresence, peek, ud, unused_L);
 }
 
 void rc_runtime_reset(rc_runtime_t* self) {
-  unsigned i;
+  uint32_t i;
 
   for (i = 0; i < self->trigger_count; ++i) {
     if (self->triggers[i].trigger)
@@ -579,11 +696,157 @@ void rc_runtime_reset(rc_runtime_t* self) {
       rc_reset_lboard(self->lboards[i].lboard);
   }
 
-  if (self->richpresence) {
-    rc_richpresence_display_t* display = self->richpresence->richpresence->first_display;
-    while (display != 0) {
-      rc_reset_trigger(&display->trigger);
-      display = display->next;
+  if (self->richpresence && self->richpresence->richpresence)
+    rc_reset_richpresence(self->richpresence->richpresence);
+}
+
+static int rc_condset_contains_memref(const rc_condset_t* condset, const rc_memref_t* memref) {
+  rc_condition_t* cond;
+  if (!condset)
+    return 0;
+
+  for (cond = condset->conditions; cond; cond = cond->next) {
+    if (rc_operand_is_memref(&cond->operand1) && cond->operand1.value.memref == memref)
+      return 1;
+    if (rc_operand_is_memref(&cond->operand2) && cond->operand2.value.memref == memref)
+      return 1;
+  }
+
+  return 0;
+}
+
+int rc_value_contains_memref(const rc_value_t* value, const rc_memref_t* memref) {
+  rc_condset_t* condset;
+  if (!value)
+    return 0;
+
+  for (condset = value->conditions; condset; condset = condset->next) {
+    if (rc_condset_contains_memref(condset, memref))
+      return 1;
+  }
+
+  return 0;
+}
+
+int rc_trigger_contains_memref(const rc_trigger_t* trigger, const rc_memref_t* memref) {
+  rc_condset_t* condset;
+  if (!trigger)
+    return 0;
+
+  if (rc_condset_contains_memref(trigger->requirement, memref))
+    return 1;
+
+  for (condset = trigger->alternative; condset; condset = condset->next) {
+    if (rc_condset_contains_memref(condset, memref))
+      return 1;
+  }
+
+  return 0;
+}
+
+static void rc_runtime_invalidate_memref(rc_runtime_t* self, rc_memref_t* memref) {
+  uint32_t i;
+
+  /* disable any achievements dependent on the address */
+  for (i = 0; i < self->trigger_count; ++i) {
+    if (!self->triggers[i].invalid_memref && rc_trigger_contains_memref(self->triggers[i].trigger, memref))
+      self->triggers[i].invalid_memref = memref;
+  }
+
+  /* disable any leaderboards dependent on the address */
+  for (i = 0; i < self->lboard_count; ++i) {
+    if (!self->lboards[i].invalid_memref) {
+      rc_lboard_t* lboard = self->lboards[i].lboard;
+      if (lboard) {
+        if (rc_trigger_contains_memref(&lboard->start, memref)) {
+          lboard->start.state = RC_TRIGGER_STATE_DISABLED;
+          self->lboards[i].invalid_memref = memref;
+        }
+
+        if (rc_trigger_contains_memref(&lboard->cancel, memref)) {
+          lboard->cancel.state = RC_TRIGGER_STATE_DISABLED;
+          self->lboards[i].invalid_memref = memref;
+        }
+
+        if (rc_trigger_contains_memref(&lboard->submit, memref)) {
+          lboard->submit.state = RC_TRIGGER_STATE_DISABLED;
+          self->lboards[i].invalid_memref = memref;
+        }
+
+        if (rc_value_contains_memref(&lboard->value, memref))
+          self->lboards[i].invalid_memref = memref;
+      }
+    }
+  }
+}
+
+void rc_runtime_invalidate_address(rc_runtime_t* self, uint32_t address) {
+  rc_memref_list_t* memref_list = &self->memrefs->memrefs;
+  do {
+    rc_memref_t* memref = memref_list->items;
+    const rc_memref_t* memref_stop = memref + memref_list->count;
+
+    for (; memref < memref_stop; ++memref) {
+      if (memref->address == address) {
+        memref->value.type = RC_VALUE_TYPE_NONE;
+        rc_runtime_invalidate_memref(self, memref);
+      }
+    }
+
+    memref_list = memref_list->next;
+  } while (memref_list);
+}
+
+void rc_runtime_validate_addresses(rc_runtime_t* self, rc_runtime_event_handler_t event_handler,
+    rc_runtime_validate_address_t validate_handler) {
+  int num_invalid = 0;
+  rc_memref_list_t* memref_list = &self->memrefs->memrefs;
+  do {
+    rc_memref_t* memref = memref_list->items;
+    const rc_memref_t* memref_stop = memref + memref_list->count;
+
+    for (; memref < memref_stop; ++memref) {
+      if (!validate_handler(memref->address)) {
+        memref->value.type = RC_VALUE_TYPE_NONE;
+        rc_runtime_invalidate_memref(self, memref);
+
+        ++num_invalid;
+      }
+    }
+
+    memref_list = memref_list->next;
+  } while (memref_list);
+
+  if (num_invalid) {
+    rc_runtime_event_t runtime_event;
+    int i;
+
+    for (i = self->trigger_count - 1; i >= 0; --i) {
+      rc_trigger_t* trigger = self->triggers[i].trigger;
+      if (trigger && self->triggers[i].invalid_memref) {
+        runtime_event.type = RC_RUNTIME_EVENT_ACHIEVEMENT_DISABLED;
+        runtime_event.id = self->triggers[i].id;
+        runtime_event.value = self->triggers[i].invalid_memref->address;
+
+        trigger->state = RC_TRIGGER_STATE_DISABLED;
+        self->triggers[i].invalid_memref = NULL;
+
+        event_handler(&runtime_event);
+      }
+    }
+
+    for (i = self->lboard_count - 1; i >= 0; --i) {
+      rc_lboard_t* lboard = self->lboards[i].lboard;
+      if (lboard && self->lboards[i].invalid_memref) {
+        runtime_event.type = RC_RUNTIME_EVENT_LBOARD_DISABLED;
+        runtime_event.id = self->lboards[i].id;
+        runtime_event.value = self->lboards[i].invalid_memref->address;
+
+        lboard->state = RC_LBOARD_STATE_DISABLED;
+        self->lboards[i].invalid_memref = NULL;
+
+        event_handler(&runtime_event);
+      }
     }
   }
 }

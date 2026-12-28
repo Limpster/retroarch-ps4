@@ -20,7 +20,7 @@
 
 /* necessary for mingw32 multimon defines: */
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0500 //_WIN32_WINNT_WIN2K
+#define _WIN32_WINNT 0x0500 /* _WIN32_WINNT_WIN2K */
 #endif
 
 #include <tchar.h>
@@ -45,33 +45,30 @@
 #include "../../verbosity.h"
 #include "../../frontend/frontend_driver.h"
 
+#ifdef HAVE_EGL
 #include "../common/egl_common.h"
-#include "../common/gl_common.h"
+#endif
 
 #ifdef HAVE_ANGLE
 #include "../common/angle_common.h"
 #endif
 
-#ifdef HAVE_DYNAMIC
-static dylib_t          dll_handle = NULL; /* Handle to libGLESv2.dll */
-#endif
-
-static void gfx_ctx_uwp_destroy(void *data);
-
+/* TODO/FIXME - static globals */
 static egl_ctx_data_t uwp_egl;
-static int uwp_interval         = 0;
-static enum gfx_ctx_api uwp_api = GFX_CTX_OPENGL_ES_API;
+#ifdef HAVE_DYLIB
+static dylib_t  dll_handle     = NULL; /* Handle to libGLESv2.dll */
+#endif
 
 typedef struct gfx_ctx_cgl_data
 {
-   void *empty;
+   int interval;
 } gfx_ctx_uwp_data_t;
 
 bool create_gles_context(void* corewindow)
 {
    EGLint n, major, minor;
    EGLint format;
-   EGLint attribs[] = {
+   EGLint attribs[]            = {
    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
    EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
    EGL_BLUE_SIZE, 8,
@@ -96,57 +93,38 @@ bool create_gles_context(void* corewindow)
 #endif
    {
       egl_report_error();
-      goto error;
+      return false;
    }
 
    if (!egl_get_native_visual_id(&uwp_egl, &format))
-      goto error;
+      return false;
 
    if (!egl_create_context(&uwp_egl, context_attributes))
    {
       egl_report_error();
-      goto error;
+      return false;
    }
 
    if (!egl_create_surface(&uwp_egl, uwp_get_corewindow()))
-      goto error;
+      return false;
 
    return true;
-
-error:
-   return false;
 }
 
 static void gfx_ctx_uwp_swap_interval(void *data, int interval)
 {
-   (void)data;
+   gfx_ctx_uwp_data_t *uwp = (gfx_ctx_uwp_data_t*)data;
 
-   switch (uwp_api)
+   if (uwp->interval != interval)
    {
-      case GFX_CTX_OPENGL_ES_API:
-         if (uwp_interval != interval)
-         {
-            uwp_interval = interval;
-            egl_set_swap_interval(&uwp_egl, uwp_interval);
-         }
-         break;
-
-      case GFX_CTX_NONE:
-      default:
-         break;
+      uwp->interval = interval;
+      egl_set_swap_interval(&uwp_egl, uwp->interval);
    }
 }
 
-static void gfx_ctx_uwp_check_window(void *data, bool *quit,
-      bool *resize, unsigned *width, unsigned *height)
-{
-   win32_check_window(quit, resize, width, height);
-}
-
-
 static gfx_ctx_proc_t gfx_ctx_uwp_get_proc_address(const char* symbol)
 {
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    return (gfx_ctx_proc_t)GetProcAddress((HINSTANCE)dll_handle, symbol);
 #else
    return NULL;
@@ -154,36 +132,23 @@ static gfx_ctx_proc_t gfx_ctx_uwp_get_proc_address(const char* symbol)
 }
 
 
-static void gfx_ctx_uwp_swap_buffers(void *data)
-{
-   switch (uwp_api)
-   {
-      case GFX_CTX_OPENGL_ES_API:
-         egl_swap_buffers(&uwp_egl);
-         break;
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
-}
+static void gfx_ctx_uwp_swap_buffers(void *data) { egl_swap_buffers(&uwp_egl); }
 
 static bool gfx_ctx_uwp_set_resize(void *data,
-      unsigned width, unsigned height)
-{
-   (void)data;
-   (void)width;
-   (void)height;
-
-   return false;
-}
-
+      unsigned width, unsigned height) { return false; }
 
 static void gfx_ctx_uwp_get_video_size(void *data,
       unsigned *width, unsigned *height)
 {
-   bool quit;
-   bool resize;
-   win32_check_window(&quit, &resize, width, height);
+   bool quit   = false;
+   bool resize = false;
+   win32_check_window(NULL, &quit, &resize, width, height);
+   if (is_running_on_xbox())
+   {
+      /* Match the output res to the display resolution */
+      width    = uwp_get_width();
+      height   = uwp_get_height();
+   }
 }
 
 static void *gfx_ctx_uwp_init(void *video_driver)
@@ -193,8 +158,7 @@ static void *gfx_ctx_uwp_init(void *video_driver)
    if (!uwp)
       return NULL;
 
-
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    dll_handle = dylib_load("libGLESv2.dll");
 #endif
 
@@ -205,43 +169,36 @@ static void gfx_ctx_uwp_destroy(void *data)
 {
    gfx_ctx_uwp_data_t *wgl = (gfx_ctx_uwp_data_t*)data;
 
-   switch (uwp_api)
-   {
-   case GFX_CTX_OPENGL_ES_API:
-      egl_destroy(&uwp_egl);
-      break;
+   if (!wgl)
+      return;
 
-   case GFX_CTX_NONE:
-   default:
-      break;
-   }
+   egl_destroy(&uwp_egl);
 
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    dylib_close(dll_handle);
 #endif
-
 }
 
 static bool gfx_ctx_uwp_set_video_mode(void *data,
       unsigned width, unsigned height,
       bool fullscreen)
 {
+   gfx_ctx_uwp_data_t *uwp = (gfx_ctx_uwp_data_t*)data;
+
    if (!win32_set_video_mode(NULL, width, height, fullscreen))
    {
-      RARCH_ERR("[UWP EGL]: win32_set_video_mode failed.\n");
+      RARCH_ERR("[UWP EGL] win32_set_video_mode failed.\n");
    }
 
-   if (!create_gles_context(uwp_get_corewindow())) {
-      RARCH_ERR("[UWP EGL]: create_gles_context failed.\n");
-      goto error;
+   if (!create_gles_context(uwp_get_corewindow()))
+   {
+      RARCH_ERR("[UWP EGL] create_gles_context failed.\n");
+      gfx_ctx_uwp_destroy(data);
+      return false;
    }
 
-   gfx_ctx_uwp_swap_interval(data, uwp_interval);
+   gfx_ctx_uwp_swap_interval(data, uwp->interval);
    return true;
-
-error:
-   gfx_ctx_uwp_destroy(data);
-   return false;
 }
 
 static void gfx_ctx_uwp_input_driver(void *data,
@@ -254,67 +211,44 @@ static void gfx_ctx_uwp_input_driver(void *data,
     * supports joypad only (uwp driver was added later) */
    if (string_is_equal(settings->arrays.input_driver, "xinput"))
    {
-      void* xinput = input_xinput.init(joypad_name);
-      *input = xinput ? (input_driver_t*)&input_xinput : NULL;
-      *input_data = xinput;
+      void* xinput = input_driver_init_wrap(&input_xinput, joypad_name);
+      *input       = xinput ? (input_driver_t*)&input_xinput : NULL;
+      *input_data  = xinput;
    }
    else
    {
-      void* uwp = input_uwp.init(joypad_name);
-      *input = uwp ? (input_driver_t*)&input_uwp : NULL;
+      void* uwp   = input_driver_init_wrap(&input_uwp, joypad_name);
+      *input      = uwp ? (input_driver_t*)&input_uwp : NULL;
       *input_data = uwp;
    }
 }
 
 static enum gfx_ctx_api gfx_ctx_uwp_get_api(void *data)
 {
-   return uwp_api;
+   return GFX_CTX_OPENGL_ES_API;
 }
 
 static bool gfx_ctx_uwp_bind_api(void *data,
       enum gfx_ctx_api api, unsigned major, unsigned minor)
 {
-   (void)data;
-
-   if (api == GFX_CTX_OPENGL_ES_API)
-      return true;
-   else
-      return false;
+   return (api == GFX_CTX_OPENGL_ES_API);
 }
 
 static void gfx_ctx_uwp_bind_hw_render(void *data, bool enable)
 {
-   switch (uwp_api)
-   {
-      case GFX_CTX_OPENGL_ES_API:
-         egl_bind_hw_render(&uwp_egl, enable);
-         break;
-
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
+   egl_bind_hw_render(&uwp_egl, enable);
 }
 
 static uint32_t gfx_ctx_uwp_get_flags(void *data)
 {
    uint32_t flags = 0;
 
-   switch (uwp_api)
-   {
-      case GFX_CTX_OPENGL_ES_API:
 #if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
-         BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
+   BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
 #endif
 #ifdef HAVE_GLSL
-         BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
+   BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_GLSL);
 #endif
-         break;
-
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
 
    return flags;
 }
@@ -334,7 +268,7 @@ const gfx_ctx_driver_t gfx_ctx_uwp = {
    win32_get_metrics,
    NULL,
    NULL, /* update title */
-   gfx_ctx_uwp_check_window,
+   win32_check_window,
    gfx_ctx_uwp_set_resize,
    win32_has_focus,
    NULL, /* suppress screensaver */
@@ -345,7 +279,7 @@ const gfx_ctx_driver_t gfx_ctx_uwp = {
    NULL,
    NULL,
    win32_show_cursor,
-   "uwp",
+   "egl_uwp",
    gfx_ctx_uwp_get_flags, /* get flags */
    NULL, /* set flags */
    gfx_ctx_uwp_bind_hw_render,

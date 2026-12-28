@@ -26,7 +26,7 @@
 #include <rthreads/rthreads.h>
 
 #include "../../configuration.h"
-#include "../../retroarch.h"
+#include "../audio_driver.h"
 #include "../../verbosity.h"
 
 #define FRAMES(x) (x / (sizeof(float) * 2))
@@ -35,48 +35,60 @@ typedef struct jack
 {
    jack_client_t *client;
    jack_port_t *ports[2];
-   jack_ringbuffer_t *buffer[2];
-   volatile bool shutdown;
-   bool nonblock;
-   bool is_paused;
-
+   jack_ringbuffer_t *buffer;
 #ifdef HAVE_THREADS
    scond_t *cond;
    slock_t *cond_lock;
 #endif
    size_t buffer_size;
+   volatile bool shutdown;
+   bool nonblock;
+   bool is_paused;
 } jack_t;
 
-static int process_cb(jack_nframes_t nframes, void *data)
+static size_t ja_read_deinterleaved(float *dst[2], jack_nframes_t dst_offset,
+      jack_ringbuffer_data_t buf, jack_nframes_t nframes)
 {
    int i;
-   jack_nframes_t avail[2], min_avail;
-   jack_t *jd = (jack_t*)data;
+   jack_nframes_t j, frames_avail;
+   const float *src = (const float *)buf.buf;
 
    if (nframes <= 0)
-   {
-#ifdef HAVE_THREADS
-      scond_signal(jd->cond);
-#endif
       return 0;
-   }
 
-   avail[0]  = jack_ringbuffer_read_space(jd->buffer[0]);
-   avail[1]  = jack_ringbuffer_read_space(jd->buffer[1]);
-   min_avail = ((avail[0] < avail[1]) ? avail[0] : avail[1]) / sizeof(jack_default_audio_sample_t);
+   frames_avail = FRAMES(buf.len);
+   nframes = nframes < frames_avail ? nframes : frames_avail;
 
-   if (min_avail > nframes)
-      min_avail = nframes;
+   for (j = 0; j < nframes; j++)
+      for (i = 0; i < 2; i++)
+         dst[i][dst_offset + j] = *src++;
 
-   for (i = 0; i < 2; i++)
+   return nframes;
+}
+
+static int ja_process_cb(jack_nframes_t nframes, void *data)
+{
+   jack_t *jd = (jack_t*)data;
+
+   if (nframes > 0)
    {
-      jack_nframes_t f;
-      jack_default_audio_sample_t *out = (jack_default_audio_sample_t*)jack_port_get_buffer(jd->ports[i], nframes);
+      int i;
+      float *dst[2];
+      jack_ringbuffer_data_t buf[2];
+      jack_nframes_t read = 0;
+      for (i = 0; i < 2; i++)
+         dst[i] = (float *)jack_port_get_buffer(jd->ports[i], nframes);
 
-      jack_ringbuffer_read(jd->buffer[i], (char*)out, min_avail * sizeof(jack_default_audio_sample_t));
+      jack_ringbuffer_get_read_vector(jd->buffer, buf);
 
-      for (f = min_avail; f < nframes; f++)
-         out[f] = 0.0f;
+      for (i = 0; i < 2; i++)
+         read += ja_read_deinterleaved(dst, read, buf[i], nframes - read);
+
+      jack_ringbuffer_read_advance(jd->buffer, read * sizeof(float) * 2);
+
+      for (; read < nframes; read++)
+         for (i = 0; i < 2; i++)
+            dst[i][read] = 0.0f;
    }
 #ifdef HAVE_THREADS
    scond_signal(jd->cond);
@@ -84,7 +96,7 @@ static int process_cb(jack_nframes_t nframes, void *data)
    return 0;
 }
 
-static void shutdown_cb(void *data)
+static void ja_shutdown_cb(void *data)
 {
    jack_t *jd = (jack_t*)data;
 
@@ -97,7 +109,7 @@ static void shutdown_cb(void *data)
 #endif
 }
 
-static int parse_ports(char **dest_ports, const char **jports)
+static int ja_parse_ports(char **dest_ports, const char **jports)
 {
    int i;
    char           *save   = NULL;
@@ -119,7 +131,7 @@ static int parse_ports(char **dest_ports, const char **jports)
    return 2;
 }
 
-static size_t find_buffersize(jack_t *jd, int latency, unsigned out_rate)
+static size_t ja_find_buffersize(jack_t *jd, int latency, unsigned out_rate)
 {
    jack_latency_range_t range;
    int i, buffer_frames, min_buffer_frames;
@@ -133,12 +145,12 @@ static size_t find_buffersize(jack_t *jd, int latency, unsigned out_rate)
          jack_latency = range.max;
    }
 
-   RARCH_LOG("[JACK]: Jack latency is %d frames.\n", jack_latency);
+   RARCH_LOG("[JACK] Jack latency is %d frames.\n", jack_latency);
 
    buffer_frames     = frames - jack_latency;
    min_buffer_frames = jack_get_buffer_size(jd->client) * 2;
 
-   RARCH_LOG("[JACK]: Minimum buffer size is %d frames.\n", min_buffer_frames);
+   RARCH_LOG("[JACK] Minimum buffer size is %d frames.\n", min_buffer_frames);
 
    if (buffer_frames < min_buffer_frames)
       buffer_frames = min_buffer_frames;
@@ -172,43 +184,41 @@ static void *ja_init(const char *device,
 
    *new_rate = jack_get_sample_rate(jd->client);
 
-   jack_set_process_callback(jd->client, process_cb, jd);
-   jack_on_shutdown(jd->client, shutdown_cb, jd);
+   jack_set_process_callback(jd->client, ja_process_cb, jd);
+   jack_on_shutdown(jd->client, ja_shutdown_cb, jd);
 
    jd->ports[0] = jack_port_register(jd->client, "left", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
    jd->ports[1] = jack_port_register(jd->client, "right", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
    if (!jd->ports[0] || !jd->ports[1])
    {
-      RARCH_ERR("[JACK]: Failed to register ports.\n");
+      RARCH_ERR("[JACK] Failed to register ports.\n");
       goto error;
    }
 
    jports = jack_get_ports(jd->client, NULL, NULL, JackPortIsPhysical | JackPortIsInput);
    if (!jports)
    {
-      RARCH_ERR("[JACK]: Failed to get ports.\n");
+      RARCH_ERR("[JACK] Failed to get ports.\n");
       goto error;
    }
 
-   bufsize         = find_buffersize(jd, latency, *new_rate);
+   bufsize         = ja_find_buffersize(jd, latency, *new_rate);
    jd->buffer_size = bufsize;
 
-   RARCH_LOG("[JACK]: Internal buffer size: %d frames.\n", (int)(bufsize / sizeof(jack_default_audio_sample_t)));
-   for (i = 0; i < 2; i++)
+   RARCH_LOG("[JACK] Internal buffer size: %d frames.\n", (int)(bufsize / sizeof(jack_default_audio_sample_t)));
+
+   jd->buffer = jack_ringbuffer_create(bufsize);
+   if (!jd->buffer)
    {
-      jd->buffer[i] = jack_ringbuffer_create(bufsize);
-      if (!jd->buffer[i])
-      {
-         RARCH_ERR("[JACK]: Failed to create buffers.\n");
-         goto error;
-      }
+      RARCH_ERR("[JACK] Failed to create buffers.\n");
+      goto error;
    }
 
-   parsed = parse_ports(dest_ports, jports);
+   parsed = ja_parse_ports(dest_ports, jports);
 
    if (jack_activate(jd->client) < 0)
    {
-      RARCH_ERR("[JACK]: Failed to activate Jack...\n");
+      RARCH_ERR("[JACK] Failed to activate Jack.\n");
       goto error;
    }
 
@@ -216,7 +226,7 @@ static void *ja_init(const char *device,
    {
       if (jack_connect(jd->client, jack_port_name(jd->ports[i]), dest_ports[i]))
       {
-         RARCH_ERR("[JACK]: Failed to connect to Jack port.\n");
+         RARCH_ERR("[JACK] Failed to connect to Jack port.\n");
          goto error;
       }
    }
@@ -236,65 +246,46 @@ error:
    return NULL;
 }
 
-static size_t write_buffer(jack_t *jd, const float *buf, size_t size)
+static ssize_t ja_write(void *data, const void *buf_, size_t len)
 {
-   int i;
-   size_t j, written = 0;
-   jack_default_audio_sample_t out_deinterleaved_buffer[2][AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO];
-   size_t frames = FRAMES(size);
+   size_t _len = 0;
+   jack_t      *jd = (jack_t*)data;
+   const char *buf = (const char *)buf_;
 
-   /* Avoid buffer overflow if a DSP plugin generated a huge number of frames. */
-   if (frames > AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO)
-      frames = AUDIO_CHUNK_SIZE_NONBLOCKING * AUDIO_MAX_RATIO;
-
-   for (i = 0; i < 2; i++)
-      for (j = 0; j < frames; j++)
-         out_deinterleaved_buffer[i][j] = buf[j * 2 + i];
-
-   while (written < frames)
+   while (len > 0)
    {
-      size_t avail[2], min_avail, write_frames;
+      size_t avail, to_write;
+
       if (jd->shutdown)
          return 0;
 
-      avail[0] = jack_ringbuffer_write_space(jd->buffer[0]);
-      avail[1] = jack_ringbuffer_write_space(jd->buffer[1]);
+      avail = jack_ringbuffer_write_space(jd->buffer);
 
-      min_avail = avail[0] < avail[1] ? avail[0] : avail[1];
-      min_avail /= sizeof(float);
+      to_write = (len < avail) ? len : avail;
+      /* make sure to only write multiples of the sample size */
+      to_write = (to_write / sizeof(float)) * sizeof(float);
 
-      write_frames = frames - written > min_avail ? min_avail : frames - written;
-
-      if (write_frames > 0)
+      if (to_write > 0)
       {
-         for (i = 0; i < 2; i++)
-         {
-            jack_ringbuffer_write(jd->buffer[i], (const char*)&out_deinterleaved_buffer[i][written],
-                  write_frames * sizeof(jack_default_audio_sample_t));
-         }
-         written += write_frames;
+         jack_ringbuffer_write(jd->buffer, buf, to_write);
+         buf     += to_write;
+         len     -= to_write;
+         _len    += to_write;
       }
-#ifdef HAVE_THREADS
-      else
+      else if (!jd->nonblock)
       {
+#ifdef HAVE_THREADS
          slock_lock(jd->cond_lock);
          scond_wait(jd->cond, jd->cond_lock);
          slock_unlock(jd->cond_lock);
-      }
 #endif
-
-      if (jd->nonblock)
+         continue;
+      }
+      else
          break;
    }
 
-   return written * sizeof(float) * 2;
-}
-
-static ssize_t ja_write(void *data, const void *buf, size_t size)
-{
-   jack_t *jd = (jack_t*)data;
-
-   return write_buffer(jd, (const float*)buf, size);
+   return _len;
 }
 
 static bool ja_stop(void *data)
@@ -341,9 +332,8 @@ static void ja_free(void *data)
       jack_client_close(jd->client);
    }
 
-   for (i = 0; i < 2; i++)
-      if (jd->buffer[i])
-         jack_ringbuffer_free(jd->buffer[i]);
+   if (jd->buffer)
+      jack_ringbuffer_free(jd->buffer);
 
 #ifdef HAVE_THREADS
    if (jd->cond_lock)
@@ -354,16 +344,12 @@ static void ja_free(void *data)
    free(jd);
 }
 
-static bool ja_use_float(void *data)
-{
-   (void)data;
-   return true;
-}
+static bool ja_use_float(void *data) { return true; }
 
 static size_t ja_write_avail(void *data)
 {
    jack_t *jd = (jack_t*)data;
-   return jack_ringbuffer_write_space(jd->buffer[0]);
+   return jack_ringbuffer_write_space(jd->buffer);
 }
 
 static size_t ja_buffer_size(void *data)

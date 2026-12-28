@@ -15,7 +15,6 @@
  *  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <errno.h>
 #include <ctype.h>
 #include <string.h>
 
@@ -28,6 +27,7 @@
 #include <streams/file_stream.h>
 #include <streams/interface_stream.h>
 #include <string/stdstring.h>
+#include "task_database_cue.h"
 
 #ifdef HAVE_CONFIG_H
 #include "../config.h"
@@ -37,11 +37,9 @@
 
 #include "tasks_internal.h"
 
-#include "../list_special.h"
 #include "../msg_hash.h"
 #include "../verbosity.h"
 
-#define MAGIC_LEN       17
 #define MAX_TOKEN_LEN   255
 
 #ifdef MSB_FIRST
@@ -50,25 +48,95 @@
 #define MODETEST_VAL    0xffffff00
 #endif
 
-struct magic_entry
-{
-   int32_t offset;
-   const char *system_name;
-   const char *magic;
-};
-
 static struct magic_entry MAGIC_NUMBERS[] = {
-   { 0,        "ps1",    "\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x02\x00\x02\x00"},
-   { 0x838840, "pcecd",  "\x82\xb1\x82\xcc\x83\x76\x83\x8d\x83\x4f\x83\x89\x83\x80\x82\xcc\x92"},
-   { 0,        "scd",    "\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x00\x02\x00\x01\x53"},
-   { 0x000400, "gc",     "\x00\x01\xC7\x04\x80\x28\x00\x60\x00\x00\x00\x00\x00\x00\x00\x00\x00"},
-   { 0,        NULL,     NULL}
+   { "Nintendo - GameCube",         "\xc2\x33\x9f\x3d", 0x00001c},
+   { "Nintendo - GameCube",         "\xc2\x33\x9f\x3d", 0x000074}, /* RVZ, WIA */
+   { "Nintendo - Wii",              "\x5d\x1c\x9e\xa3", 0x000018},
+   { "Nintendo - Wii",              "\x5d\x1c\x9e\xa3", 0x000218}, /* WBFS */
+   { "Nintendo - Wii",              "\x5d\x1c\x9e\xa3", 0x000070}, /* RVZ, WIA */
+   { "Sega - Dreamcast",            "SEGA SEGAKATANA",  0x000010},
+   { "Sega - Mega-CD - Sega CD",    "SEGADISCSYSTEM",   0x000010},
+   { "Sega - Saturn",               "SEGA SEGASATURN",  0x000010},
+   { "Sony - PlayStation",          "Sony Computer ",   0x0024f8}, /* PS1 CD license string, PS2 CD doesnt have this string */
+   { "Sony - PlayStation 2",        "PLAYSTATION",      0x009320}, /* PS1 CD and PS2 CD */
+   { "Sony - PlayStation 2",        "PLAYSTATION",      0x008008}, /* PS2 DVD */
+   { "Sony - PlayStation 2",        "           ",      0x008008}, /* PS2 DVD */
+   { "Sony - PlayStation Portable", "PSP GAME",         0x008008},
+   { "Philips - CD-i",              "\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00", 0x000000},
+   { NULL,                          NULL,               0}
 };
 
-static int64_t get_token(intfstream_t *fd, char *token, uint64_t max_len)
+/**
+ * Given a filename and position, find the associated disc number.
+ */
+static int cue_find_disc_number(const char* str1, char disc)
 {
-   char *c       = token;
-   int64_t len   = 0;
+   switch (disc)
+   {
+      case 'a':
+      case 'A':
+         return 1;
+      case 'b':
+      case 'B':
+         return 2;
+      case 'c':
+      case 'C':
+         return 3;
+      case 'd':
+      case 'D':
+         return 4;
+      case 'e':
+      case 'E':
+         return 5;
+      case 'f':
+      case 'F':
+         return 6;
+      case 'g':
+      case 'G':
+         return 7;
+      case 'h':
+      case 'H':
+         return 8;
+      case 'i':
+      case 'I':
+         return 9;
+      default:
+         if ((disc - '0') >= 1)
+            return (disc - '0');
+         break;
+   }
+
+   return 0;
+}
+
+/**
+ * Given a title and filename, append the appropriate disc number to it.
+ */
+static void cue_append_multi_disc_suffix(char * str1, const char *filename)
+{
+   /* Check multi-disc and insert suffix */
+   int result = string_find_index_substring_string(filename, "(Disc ");
+   if (result < 0)
+      result = string_find_index_substring_string(filename, "(disc ");
+   if (result < 0)
+      result = string_find_index_substring_string(filename, "(Disk ");
+   if (result < 0)
+      result = string_find_index_substring_string(filename, "(disk ");
+   if (result >= 0)
+   {
+      int disc_number = cue_find_disc_number(filename, filename[result + 6]);
+      if (disc_number > 0)
+      {
+         char *dest = str1;
+         sprintf(dest + strlen(dest), "-%i", disc_number - 1);
+      }
+   }
+}
+
+static int64_t task_database_cue_get_token(intfstream_t *fd, char *s, uint64_t len)
+{
+   char *c       = s;
+   int64_t _len  = 0;
    int in_string = 0;
 
    for (;;)
@@ -76,18 +144,8 @@ static int64_t get_token(intfstream_t *fd, char *token, uint64_t max_len)
       int64_t rv = (int64_t)intfstream_read(fd, c, 1);
       if (rv == 0)
          return 0;
-
-      if (rv < 1)
-      {
-         switch (errno)
-         {
-            case EINTR:
-            case EAGAIN:
-               continue;
-            default:
-               return -errno;
-         }
-      }
+      else if (rv < 0)
+         return -1;
 
       switch (*c)
       {
@@ -95,325 +153,908 @@ static int64_t get_token(intfstream_t *fd, char *token, uint64_t max_len)
          case '\t':
          case '\r':
          case '\n':
-            if (c == token)
+            if (c == s)
                continue;
 
             if (!in_string)
             {
                *c = '\0';
-               return len;
+               return _len;
             }
             break;
          case '\"':
-            if (c == token)
+            if (c == s)
             {
                in_string = 1;
                continue;
             }
 
             *c = '\0';
-            return len;
+            return _len;
       }
 
-      len++;
+      _len++;
       c++;
-      if (len == (int64_t)max_len)
+      if (_len == (int64_t)len)
       {
          *c = '\0';
-         return len;
+         return _len;
       }
    }
 }
 
-static int detect_ps1_game_sub(intfstream_t *fp,
-      char *game_id, int sub_channel_mixed)
+#define DISC_DATA_SIZE_PS1 60000
+
+int detect_ps1_game(intfstream_t *fd, char *s, size_t len, const char *filename)
 {
-   uint8_t* tmp;
-   uint8_t* boot_file;
-   int skip, frame_size, cd_sector;
-   uint8_t buffer[2048 * 2];
-   int is_mode1 = 0;
+   int pos;
+   char raw_game_id[50];
+   char *disc_data = (char*)malloc(DISC_DATA_SIZE_PS1);
 
-   buffer[0]    = '\0';
+   if (!disc_data)
+      return false;
 
-   if (intfstream_seek(fp, 0, SEEK_END) == -1)
-      return 0;
-
-   if (!sub_channel_mixed)
+   /* Load data into buffer and use pointers */
+   if (  intfstream_seek(fd, 0, SEEK_SET) < 0
+      || intfstream_read(fd, disc_data, DISC_DATA_SIZE_PS1) <= 0)
    {
-      if (!(intfstream_tell(fp) & 0x7FF))
+      free(disc_data);
+      return false;
+   }
+
+   disc_data[DISC_DATA_SIZE_PS1 - 1] = '\0';
+
+   for (pos = 0; pos < DISC_DATA_SIZE_PS1; pos++)
+   {
+      strncpy(raw_game_id, &disc_data[pos], 12);
+      raw_game_id[12] = '\0';
+      if (     memcmp(raw_game_id, "S", STRLEN_CONST("S"))  == 0
+            || memcmp(raw_game_id, "E", STRLEN_CONST("E"))  == 0
+         )
       {
-         unsigned int mode_test = 0;
+         if (  memcmp(raw_game_id, "SCUS_", STRLEN_CONST("SCUS_")) == 0
+            || memcmp(raw_game_id, "SLUS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLES_", STRLEN_CONST("SLES_")) == 0
+            || memcmp(raw_game_id, "SCED_", STRLEN_CONST("SCED_")) == 0
+            || memcmp(raw_game_id, "SLPS_", STRLEN_CONST("SLPS_")) == 0
+            || memcmp(raw_game_id, "SLPM_", STRLEN_CONST("SLPM_")) == 0
+            || memcmp(raw_game_id, "SCPS_", STRLEN_CONST("SCPS_")) == 0
+            || memcmp(raw_game_id, "SLED_", STRLEN_CONST("SLED_")) == 0
+            || memcmp(raw_game_id, "SIPS_", STRLEN_CONST("SIPS_")) == 0
+            || memcmp(raw_game_id, "ESPM_", STRLEN_CONST("ESPM_")) == 0
+            || memcmp(raw_game_id, "SCES_", STRLEN_CONST("SCES_")) == 0
+            || memcmp(raw_game_id, "SLKA_", STRLEN_CONST("SLKA_")) == 0
+            || memcmp(raw_game_id, "SCAJ_", STRLEN_CONST("SCAJ_")) == 0
+            )
+         {
+            raw_game_id[4] = '-';
+            if (memcmp(&raw_game_id[8], ".", STRLEN_CONST(".")) == 0)
+            {
+               raw_game_id[8] = raw_game_id[9];
+               raw_game_id[9] = raw_game_id[10];
+            }
+            /* A few games have their serial in the form of xx.xxx */
+            /* Tanaka Torahiko no Ultra-ryuu Shougi - Ibisha Anaguma-hen (Japan) -> SLPS_02.261 */
+            else if (memcmp(&raw_game_id[7], ".", STRLEN_CONST(".")) == 0)
+            {
+               raw_game_id[7] = raw_game_id[8];
+               raw_game_id[8] = raw_game_id[9];
+               raw_game_id[9] = raw_game_id[10];
+            }
+            raw_game_id[10] = '\0';
 
-         if (intfstream_seek(fp, 0, SEEK_SET) == -1)
-            return 0;
+            string_remove_all_whitespace(s, raw_game_id);
+            cue_append_multi_disc_suffix(s, filename);
+            free(disc_data);
+            return true;
+         }
+      }
+      else if (memcmp(raw_game_id, "LSP-", STRLEN_CONST("LSP-")) == 0)
+      {
+         raw_game_id[10] = '\0';
 
-         intfstream_read(fp, &mode_test, 4);
-         if (mode_test != MODETEST_VAL)
-            is_mode1 = 1;
+         string_remove_all_whitespace(s, raw_game_id);
+         cue_append_multi_disc_suffix(s, filename);
+         free(disc_data);
+         return true;
+      }
+      else if (memcmp(raw_game_id, "PSX.EXE", STRLEN_CONST("PSX.EXE")) == 0)
+      {
+         raw_game_id[7] = '\0';
+
+         string_remove_all_whitespace(s, raw_game_id);
+         cue_append_multi_disc_suffix(s, filename);
+         free(disc_data);
+         return false;
       }
    }
 
-   skip       = is_mode1? 0: 24;
-   frame_size = sub_channel_mixed? 2448: is_mode1? 2048: 2352;
-
-   if (intfstream_seek(fp, 156 + skip + 16 * frame_size, SEEK_SET) == -1)
-      return 0;
-
-   intfstream_read(fp, buffer, 6);
-
-   cd_sector = buffer[2] | (buffer[3] << 8) | (buffer[4] << 16);
-
-   if (intfstream_seek(fp, skip + cd_sector * frame_size, SEEK_SET) == -1)
-      return 0;
-   intfstream_read(fp, buffer, 2048 * 2);
-
-   tmp = buffer;
-   while (tmp < (buffer + 2048 * 2))
-   {
-      if (!*tmp)
-         return 0;
-
-      if (!strncasecmp((const char*)(tmp + 33), "SYSTEM.CNF;1", 12))
-         break;
-
-      tmp += *tmp;
-   }
-
-   if (tmp >= (buffer + 2048 * 2))
-      return 0;
-
-   cd_sector = tmp[2] | (tmp[3] << 8) | (tmp[4] << 16);
-   if (intfstream_seek(fp, skip + cd_sector * frame_size, SEEK_SET) == -1)
-      return 0;
-
-   intfstream_read(fp, buffer, 256);
-   buffer[256] = '\0';
-
-   tmp = buffer;
-   while(*tmp && strncasecmp((const char*)tmp, "boot", 4))
-      tmp++;
-
-   if (!*tmp)
-      return 0;
-
-   boot_file = tmp;
-   while(*tmp && *tmp != '\n')
-   {
-      if ((*tmp == '\\') || (*tmp == ':'))
-         boot_file = tmp + 1;
-
-      tmp++;
-   }
-
-   tmp = boot_file;
-   *game_id++ = toupper(*tmp++);
-   *game_id++ = toupper(*tmp++);
-   *game_id++ = toupper(*tmp++);
-   *game_id++ = toupper(*tmp++);
-   *game_id++ = '-';
-
-   if (!isalnum(*tmp))
-      tmp++;
-
-   while(isalnum(*tmp))
-   {
-      *game_id++ = *tmp++;
-      if (*tmp == '.')
-         tmp++;
-   }
-
-   *game_id = 0;
-
-   return 1;
+   s[0 ] = 'X';
+   s[1 ] = 'X';
+   s[2 ] = 'X';
+   s[3 ] = 'X';
+   s[4 ] = 'X';
+   s[5 ] = 'X';
+   s[6 ] = 'X';
+   s[7 ] = 'X';
+   s[8 ] = 'X';
+   s[9 ] = 'X';
+   s[10] = '\0';
+   cue_append_multi_disc_suffix(s, filename);
+   free(disc_data);
+   return false;
 }
 
-int detect_ps1_game(intfstream_t *fd, char *game_id)
+int detect_ps2_game(intfstream_t *fd, char *s, size_t len, const char *filename)
 {
-   if (detect_ps1_game_sub(fd, game_id, 0))
-      return 1;
+   #define DISC_DATA_SIZE_PS2 600000
+   int pos;
+   char raw_game_id[50];
+   char *disc_data;
 
-   return detect_ps1_game_sub(fd, game_id, 1);
-}
+   /* Load data into buffer and use pointers */
+   if (intfstream_seek(fd, 0, SEEK_SET) < 0)
+      return false;
 
-int detect_psp_game(intfstream_t *fd, char *game_id)
-{
-   unsigned pos;
-   bool rv   = false;
+   disc_data = (char*)malloc(DISC_DATA_SIZE_PS2);
 
-   for (pos = 0; pos < 100000; pos++)
+   if (intfstream_read(fd, disc_data, DISC_DATA_SIZE_PS2) <= 0)
    {
-      intfstream_seek(fd, pos, SEEK_SET);
+      free(disc_data);
+      return false;
+   }
 
-      if (intfstream_read(fd, game_id, 5) > 0)
+   disc_data[DISC_DATA_SIZE_PS2 - 1] = '\0';
+
+   for (pos = 0; pos < DISC_DATA_SIZE_PS2; pos++)
+   {
+      strncpy(raw_game_id, &disc_data[pos], 12);
+      raw_game_id[12] = '\0';
+      if (     memcmp(raw_game_id, "S", STRLEN_CONST("S")) == 0
+            || memcmp(raw_game_id, "P", STRLEN_CONST("P")) == 0
+            || memcmp(raw_game_id, "T", STRLEN_CONST("T")) == 0
+            || memcmp(raw_game_id, "C", STRLEN_CONST("C")) == 0
+            || memcmp(raw_game_id, "H", STRLEN_CONST("H")) == 0
+            || memcmp(raw_game_id, "A", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "V", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "L", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "M", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "N", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "U", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "W", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "G", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "K", STRLEN_CONST("A")) == 0
+            || memcmp(raw_game_id, "R", STRLEN_CONST("A")) == 0
+         )
       {
-         game_id[5] = '\0';
+         if (  memcmp(raw_game_id, "SLPM_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLES_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCES_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLUS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLPS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCED_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCUS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCPS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCAJ_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLKA_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCKA_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLAJ_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "TCPS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "KOEI_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "PBPX_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "PCPX_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "PAPX_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCCS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "ALCH_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "TCES_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "CPCS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLED_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "TLES_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "GUST_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "CF00_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCPN_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SCPM_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "PSXC_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SLPN_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "ULKS_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "LDTL_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "PKP2_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "WLFD_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "CZP2_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "HAKU_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "SRPM_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "MTP2_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "NMP2_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "ARZE_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "VUGJ_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "ARP2_", STRLEN_CONST("SLUS_")) == 0
+            || memcmp(raw_game_id, "ROSE_", STRLEN_CONST("SLUS_")) == 0
+            )
+         {
+            raw_game_id[4] = '-';
+            if (memcmp(&raw_game_id[8], ".", STRLEN_CONST(".")) == 0)
+            {
+               raw_game_id[8] = raw_game_id[9];
+               raw_game_id[9] = raw_game_id[10];
+            }
+            /* A few games have their serial in the form of xx.xxx */
+            /* Tanaka Torahiko no Ultra-ryuu Shougi - Ibisha Anaguma-hen (Japan) -> SLPS_02.261 */
+            else if (memcmp(&raw_game_id[7], ".", STRLEN_CONST(".")) == 0)
+            {
+               raw_game_id[7] = raw_game_id[8];
+               raw_game_id[8] = raw_game_id[9];
+               raw_game_id[9] = raw_game_id[10];
+            }
+            /* Wild character conversions */
+            if (raw_game_id[8] == 18)
+               raw_game_id[8] = 51;
+            if (raw_game_id[9] == 18)
+               raw_game_id[9] = 51;
+            raw_game_id[10] = '\0';
 
+            string_remove_all_whitespace(s, raw_game_id);
+            cue_append_multi_disc_suffix(s, filename);
+            free(disc_data);
+            return true;
+         }
+      }
+   }
+
+   s[0 ] = 'X';
+   s[1 ] = 'X';
+   s[2 ] = 'X';
+   s[3 ] = 'X';
+   s[4 ] = 'X';
+   s[5 ] = 'X';
+   s[6 ] = 'X';
+   s[7 ] = 'X';
+   s[8 ] = 'X';
+   s[9 ] = 'X';
+   s[10] = '\0';
+   cue_append_multi_disc_suffix(s, filename);
+   free(disc_data);
+   return false;
+}
+
+int detect_psp_game(intfstream_t *fd, char *s, size_t len, const char *filename)
+{
+   #define DISC_DATA_SIZE_PSP 300000
+   int pos;
+   char *disc_data = (char*)malloc(DISC_DATA_SIZE_PSP);
+
+   if (!disc_data)
+      return false;
+
+   /* Load data into buffer and use pointers */
+   if (intfstream_seek(fd, 0, SEEK_SET) < 0
+      || intfstream_read(fd, disc_data, DISC_DATA_SIZE_PSP) <= 0)
+   {
+      free(disc_data);
+      return false;
+   }
+
+   disc_data[DISC_DATA_SIZE_PSP - 1] = '\0';
+
+   for (pos = 0; pos < DISC_DATA_SIZE_PSP; pos++)
+   {
+      strncpy(s, &disc_data[pos], 10);
+      s[10] = '\0';
+      if (     memcmp(s, "U", STRLEN_CONST("U")) == 0
+            || memcmp(s, "N", STRLEN_CONST("N")) == 0
+         )
+      {
          if (
-               (string_is_equal(game_id, "ULES-"))
-               || (string_is_equal(game_id, "ULUS-"))
-               || (string_is_equal(game_id, "ULJS-"))
+            (   memcmp(s, "ULES-", STRLEN_CONST("ULES-")) == 0)
+            || (memcmp(s, "ULUS-", STRLEN_CONST("ULUS-")) == 0)
+            || (memcmp(s, "ULJS-", STRLEN_CONST("ULJS-")) == 0)
 
-               || (string_is_equal(game_id, "ULEM-"))
-               || (string_is_equal(game_id, "ULUM-"))
-               || (string_is_equal(game_id, "ULJM-"))
+            || (memcmp(s, "ULEM-", STRLEN_CONST("ULEM-")) == 0)
+            || (memcmp(s, "ULUM-", STRLEN_CONST("ULUM-")) == 0)
+            || (memcmp(s, "ULJM-", STRLEN_CONST("ULJM-")) == 0)
 
-               || (string_is_equal(game_id, "UCES-"))
-               || (string_is_equal(game_id, "UCUS-"))
-               || (string_is_equal(game_id, "UCJS-"))
-               || (string_is_equal(game_id, "UCAS-"))
-               || (string_is_equal(game_id, "UCKS-"))
+            || (memcmp(s, "UCES-", STRLEN_CONST("UCES-")) == 0)
+            || (memcmp(s, "UCUS-", STRLEN_CONST("UCUS-")) == 0)
+            || (memcmp(s, "UCJS-", STRLEN_CONST("UCJS-")) == 0)
+            || (memcmp(s, "UCAS-", STRLEN_CONST("UCAS-")) == 0)
+            || (memcmp(s, "UCKS-", STRLEN_CONST("UCKS-")) == 0)
 
-               || (string_is_equal(game_id, "ULKS-"))
-               || (string_is_equal(game_id, "ULAS-"))
+            || (memcmp(s, "ULKS-", STRLEN_CONST("ULKS-")) == 0)
+            || (memcmp(s, "ULAS-", STRLEN_CONST("ULAS-")) == 0)
+            || (memcmp(s, "NPEH-", STRLEN_CONST("NPEH-")) == 0)
+            || (memcmp(s, "NPUH-", STRLEN_CONST("NPUH-")) == 0)
+            || (memcmp(s, "NPJH-", STRLEN_CONST("NPJH-")) == 0)
+            || (memcmp(s, "NPHH-", STRLEN_CONST("NPHH-")) == 0)
 
-               || (string_is_equal(game_id, "NPEH-"))
-               || (string_is_equal(game_id, "NPUH-"))
-               || (string_is_equal(game_id, "NPJH-"))
+            || (memcmp(s, "NPEG-", STRLEN_CONST("NPEG-")) == 0)
+            || (memcmp(s, "NPUG-", STRLEN_CONST("NPUG-")) == 0)
+            || (memcmp(s, "NPJG-", STRLEN_CONST("NPJG-")) == 0)
+            || (memcmp(s, "NPHG-", STRLEN_CONST("NPHG-")) == 0)
 
-               || (string_is_equal(game_id, "NPEG-"))
-               || (string_is_equal(game_id, "NPUG-"))
-               || (string_is_equal(game_id, "NPJG-"))
-               || (string_is_equal(game_id, "NPHG-"))
+            || (memcmp(s, "NPEZ-", STRLEN_CONST("NPEZ-")) == 0)
+            || (memcmp(s, "NPUZ-", STRLEN_CONST("NPUZ-")) == 0)
+            || (memcmp(s, "NPJZ-", STRLEN_CONST("NPJZ-")) == 0)
+            )
+         {
+            cue_append_multi_disc_suffix(s, filename);
+            free(disc_data);
+            return true;
+         }
+      }
+   }
 
-               || (string_is_equal(game_id, "NPEZ-"))
-               || (string_is_equal(game_id, "NPUZ-"))
-               || (string_is_equal(game_id, "NPJZ-"))
-               )
-               {
-                  intfstream_seek(fd, pos, SEEK_SET);
-                  if (intfstream_read(fd, game_id, 10) > 0)
-                  {
-#if 0
-                     game_id[4] = '-';
-                     game_id[8] = game_id[9];
-                     game_id[9] = game_id[10];
+   free(disc_data);
+   return false;
+}
+
+size_t detect_gc_game(intfstream_t *fd, char *s, size_t len, const char *filename)
+{
+   char region_id;
+   char pre_game_id[20];
+   char raw_game_id[20];
+   size_t _len = 0;
+
+   /* Load raw serial or quit */
+   if (intfstream_seek(fd, 0, SEEK_SET) < 0)
+      return 0;
+
+   if (intfstream_read(fd, raw_game_id, 4) <= 0)
+      return 0;
+
+   if (     memcmp(raw_game_id, "RVZ", STRLEN_CONST("RVZ")) == 0
+         || memcmp(raw_game_id, "WIA", STRLEN_CONST("WIA")) == 0
+      )
+   {
+      if (intfstream_seek(fd, 0x0058, SEEK_SET) < 0)
+         return 0;
+      if (intfstream_read(fd, raw_game_id, 4) <= 0)
+         return 0;
+   }
+
+   raw_game_id[4] = '\0';
+
+   /** Scrub files with bad data and log **/
+   if (raw_game_id[0] == '\0' || raw_game_id[0] == ' ')
+   {
+#ifdef DEBUG
+      RARCH_LOG("[Scanner] Scrubbing: \"%s\".\n", filename);
 #endif
-                     game_id[10] = '\0';
-                     rv = true;
-                  }
-                  break;
-               }
+      return 0;
+   }
+
+   /** convert raw gamecube serial to redump serial.
+   not enough is known about the disc data to properly
+   convert every raw serial to redump serial.  it will
+   only fail with the following exceptions: the
+   subregions of europe P-UKV, P-AUS, X-UKV, X-EUU
+   will not match redump.**/
+
+   /** insert prefix **/
+   _len = strlcpy(pre_game_id, "DL-DOL-", sizeof(pre_game_id));
+   /** add raw serial **/
+   strlcpy(pre_game_id + _len, raw_game_id, sizeof(pre_game_id) - _len);
+
+   /** check region **/
+   region_id = pre_game_id[10];
+
+   /** check multi-disc and insert suffix **/
+   cue_append_multi_disc_suffix(pre_game_id, filename);
+   _len = strlcpy(s, pre_game_id, len);
+
+   switch (region_id)
+   {
+      case 'E':
+         _len += strlcpy(s + _len, "-USA", len - _len);
+         break;
+      case 'J':
+         _len += strlcpy(s + _len, "-JPN", len - _len);
+         break;
+      case 'P': /** NYI: P can also be P-UKV, P-AUS **/
+      case 'X': /** NYI: X can also be X-UKV, X-EUU **/
+         _len += strlcpy(s + _len, "-EUR", len - _len);
+         break;
+      case 'Y':
+         _len += strlcpy(s + _len, "-FAH", len - _len);
+         break;
+      case 'D':
+         _len += strlcpy(s + _len, "-NOE", len - _len);
+         break;
+      case 'S':
+         _len += strlcpy(s + _len, "-ESP", len - _len);
+         break;
+      case 'F':
+         _len += strlcpy(s + _len, "-FRA", len - _len);
+         break;
+      case 'I':
+         _len += strlcpy(s + _len, "-ITA", len - _len);
+         break;
+      case 'H':
+         _len += strlcpy(s + _len, "-HOL", len - _len);
+         break;
+      default:
+         return 0;
+   }
+
+   return _len;
+}
+
+int detect_scd_game(intfstream_t *fd, char *s, size_t len, const char *filename)
+{
+   #define SCD_SERIAL_OFFSET 0x0193
+   #define SCD_SERIAL_LEN    11
+   #define SCD_REGION_OFFSET 0x0200
+   int index;
+   size_t _len, __len, ___len;
+   char pre_game_id[SCD_SERIAL_LEN+1];
+   char raw_game_id[SCD_SERIAL_LEN+1];
+   char check_suffix_50[10];
+   char region_id;
+   char lgame_id[10];
+
+   /* Load raw serial or quit */
+   if (intfstream_seek(fd, SCD_SERIAL_OFFSET, SEEK_SET) < 0)
+      return false;
+
+   if (intfstream_read(fd, raw_game_id, SCD_SERIAL_LEN) <= 0)
+      return false;
+
+   raw_game_id[SCD_SERIAL_LEN] = '\0';
+
+   /* Load raw region id or quit */
+   if (intfstream_seek(fd, SCD_REGION_OFFSET, SEEK_SET) < 0)
+      return false;
+
+   if (intfstream_read(fd, &region_id, 1) <= 0)
+      return false;
+
+#ifdef DEBUG
+   /** Scrub files with bad data and log **/
+   if (raw_game_id[0] == '\0' || raw_game_id[0] == ' ' || raw_game_id[0] == '0')
+      RARCH_LOG("[Scanner] Scrubbing: \"%s\".\n", filename);
+#endif
+
+   /** convert raw Sega - Mega-CD - Sega CD serial to redump serial. **/
+   /** process raw serial to a pre serial without spaces **/
+   string_remove_all_whitespace(pre_game_id, raw_game_id);  /** rule: remove all spaces from the raw serial globally **/
+
+   /** Dissect this pre serial into parts **/
+   __len              = strlen(pre_game_id);
+   /** Force minimum serial length since it is assumed **/
+   __len              = (__len < 2) ? 2 : __len;
+   ___len             = __len - 2;
+   strncpy(check_suffix_50, &pre_game_id[___len], __len - 2 + 1);
+   check_suffix_50[2] = '\0';
+
+   /** redump serials are built differently for each prefix **/
+   if (     pre_game_id[0] == 'T'
+         && pre_game_id[1] == '-')
+   {
+      if (region_id == 'U' || region_id == 'J')
+      {
+         if ((index = string_index_last_occurance(pre_game_id, '-')) == -1)
+            return false;
+         strncpy(s, pre_game_id, index);
+         s[index] = '\0';
+         cue_append_multi_disc_suffix(s, filename);
+         return true;
+      }
+      if ((index = string_index_last_occurance(pre_game_id, '-')) == -1)
+         return false;
+      strncpy(lgame_id, pre_game_id, index);
+      lgame_id[index] = '\0';
+      _len            = strlcat(s, lgame_id, len);
+      s[  _len]       = '-';
+      s[++_len]       = '5';
+      s[++_len]       = '0';
+      s[++_len]       = '\0';
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else if (pre_game_id[0] == 'G'
+         && pre_game_id[1] == '-')
+   {
+      if ((index = string_index_last_occurance(pre_game_id, '-')) == -1)
+         return false;
+      strncpy(s, pre_game_id, index);
+      s[index] = '\0';
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else if (pre_game_id[0] == 'M'
+         && pre_game_id[1] == 'K'
+         && pre_game_id[2] == '-')
+   {
+      if (     check_suffix_50[0] == '5'
+            && check_suffix_50[1] == '0')
+      {
+         strncpy(lgame_id, &pre_game_id[3], 4);
+         lgame_id[4]     = '\0';
+         _len            = strlcat(s, lgame_id, len);
+         s[  _len]       = '-';
+         s[++_len]       = '5';
+         s[++_len]       = '0';
+         s[++_len]       = '\0';
       }
       else
-         break;
-   }
-
-   return rv;
-}
-
-int detect_gc_game(intfstream_t *fd, char *game_id)
-{
-   bool rv   = false;
-
-   intfstream_seek(fd, 0, SEEK_SET);
-
-   if (intfstream_read(fd, game_id, 6) > 0)
-   {
-      game_id[6] = '\0';
-      rv = true;
-   }
-
-   return rv;
-}
-
-/**
- * Check for an ASCII serial in the first few bits of the ISO (Wii).
- */
-int detect_serial_ascii_game(intfstream_t *fd, char *game_id)
-{
-   unsigned pos;
-   int numberOfAscii = 0;
-   bool rv   = false;
-
-   for (pos = 0; pos < 10000; pos++)
-   {
-      intfstream_seek(fd, pos, SEEK_SET);
-      if (intfstream_read(fd, game_id, 15) > 0)
       {
-         unsigned i;
-         game_id[15] = '\0';
-         numberOfAscii = 0;
+         strncpy(s, &pre_game_id[3], 4);
+         s[4]            = '\0';
+      }
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else
+   {
+      string_trim_whitespace_right(raw_game_id);
+      string_trim_whitespace_left(raw_game_id);
+      strlcpy(s, raw_game_id, len);
+      return true;
+   }
+   return false;
+}
 
-         /* When scanning WBFS files, "WBFS" is discovered as the first serial. Ignore it. */
-         if (string_is_equal(game_id, "WBFS")) {
-            continue;
-         }
+int detect_sat_game(intfstream_t *fd, char *s, size_t len, const char *filename)
+{
+   #define SAT_SERIAL_OFFSET 0x0030
+   #define SAT_SERIAL_LEN    9
+   #define SAT_REGION_OFFSET 0x0050
+   size_t _len, __len;
+   char raw_game_id[SAT_SERIAL_LEN+1];
+   char region_id;
+   char check_suffix_5[10];
+   char check_suffix_50[10];
+   char lgame_id[10];
+   char rgame_id[10];
 
-         /* Loop through until we run out of ASCII characters. */
-         for (i = 0; i < 15; i++)
+   /* Load raw serial or quit */
+   if (intfstream_seek(fd, SAT_SERIAL_OFFSET, SEEK_SET) < 0)
+      return false;
+
+   if (intfstream_read(fd, raw_game_id, SAT_SERIAL_LEN) <= 0)
+      return false;
+
+   raw_game_id[SAT_SERIAL_LEN] = '\0';
+
+   /* Load raw region id or quit */
+   if (intfstream_seek(fd, SAT_REGION_OFFSET, SEEK_SET) < 0)
+      return false;
+
+   if (intfstream_read(fd, &region_id, 1) <= 0)
+      return false;
+
+   /** Scrub files with bad data and log **/
+   if (raw_game_id[0] == '\0' || raw_game_id[0] == ' ')
+   {
+#ifdef DEBUG
+      RARCH_LOG("[Scanner] Scrubbing: \"%s\".\n", filename);
+#endif
+      return false;
+   }
+
+   string_trim_whitespace_right(raw_game_id);
+   string_trim_whitespace_left(raw_game_id);
+
+   /** Dissect this raw serial into parts **/
+   __len              = strlen(raw_game_id);
+   strncpy(check_suffix_5,  &raw_game_id[__len - 2], 2);
+   check_suffix_5[2]  = '\0';
+   strncpy(check_suffix_50, &raw_game_id[__len - 2], 2);
+   check_suffix_50[2] = '\0';
+
+   /** redump serials are built differently for each region **/
+   switch (region_id)
+   {
+      case 'B':  /* Brazil/multi-region (BKUT) */
+      case 'T':  /* Taiwan/Asia */
+      case 'K':  /* Korea */
+      case 'A':  /* Americas */
+      case 'U':  /* USA */
+         if (     raw_game_id[0] == 'M'
+               && raw_game_id[1] == 'K'
+               && raw_game_id[2] == '-')
          {
-            /* Is the given character ASCII? A-Z, 0-9, - */
-            if (game_id[i] == 45 || (game_id[i] >= 48 && game_id[i] <= 57) || (game_id[i] >= 65 && game_id[i] <= 90))
-               numberOfAscii++;
-            else
-               break;
+            const char *serial_start = &raw_game_id[3];
+            /* Strip leading zeros from serial number */
+            while (*serial_start == '0' && *(serial_start + 1) != '\0')
+               serial_start++;
+            strlcpy(s, serial_start, len);
          }
-
-         /* If the length of the text is between 3 and 9 characters, it could be a serial. */
-         if (numberOfAscii > 3 && numberOfAscii < 9)
+         else
+            strlcpy(s, raw_game_id, len);
+         cue_append_multi_disc_suffix(s, filename);
+         return true;
+      case 'E':
+         strncpy(lgame_id, &raw_game_id[0], 2);
+         lgame_id[2] = '\0';
+         if (     !strcmp(check_suffix_5, "-5")
+               || !strcmp(check_suffix_50, "50"))
          {
-            /* Cut the string off, and return it as a valid serial. */
-            game_id[numberOfAscii] = '\0';
-            rv = true;
-            break;
+            strncpy(rgame_id, &raw_game_id[2], __len - 4);
+            rgame_id[__len - 4] = '\0';
+         }
+         else
+         {
+            strncpy(rgame_id, &raw_game_id[2], __len - 1);
+            rgame_id[__len - 1] = '\0';
+         }
+         _len      = strlcat(s, lgame_id, len);
+         _len     += strlcpy(s + _len, rgame_id, len - _len);
+         s[  _len] = '-';
+         s[++_len] = '5';
+         s[++_len] = '0';
+         s[++_len] = '\0';
+         cue_append_multi_disc_suffix(s, filename);
+         return true;
+      case 'J':
+         strlcpy(s, raw_game_id, len);
+         cue_append_multi_disc_suffix(s, filename);
+         return true;
+      default:
+         strlcpy(s, raw_game_id, len);
+         return true;
+   }
+   return false;
+}
+
+int detect_dc_game(intfstream_t *fd, char *s, size_t len, const char *filename)
+{
+   int index;
+   size_t _len, __len, ___len;
+   int total_hyphens;
+   int total_hyphens_recalc;
+   char pre_game_id[50];
+   char raw_game_id[50];
+   char lgame_id[20];
+   char rgame_id[20];
+
+   /* Load raw serial or quit */
+   if (intfstream_seek(fd, 0x0050, SEEK_SET) < 0)
+      return false;
+
+   if (intfstream_read(fd, raw_game_id, 10) <= 0)
+      return false;
+
+   raw_game_id[10] = '\0';
+
+   /** Scrub files with bad data and log **/
+   if (     raw_game_id[0] == '\0'
+         || raw_game_id[0] == ' ')
+   {
+#ifdef DEBUG
+      RARCH_LOG("[Scanner] Scrubbing: \"%s\".\n", filename);
+#endif
+      return false;
+   }
+
+   string_trim_whitespace_right(raw_game_id);
+   string_trim_whitespace_left(raw_game_id);
+   string_replace_multi_space_with_single_space(raw_game_id);
+   string_replace_whitespace_with_single_character(raw_game_id, '-');
+   __len         = strlen(raw_game_id);
+   total_hyphens = string_count_occurrences_single_character(raw_game_id, '-');
+
+   /** redump serials are built differently for each prefix **/
+   if (     raw_game_id[0] == 'T'
+         && raw_game_id[1] == '-')
+   {
+      if (total_hyphens >= 2)
+      {
+         index               = string_index_last_occurance(raw_game_id, '-');
+         if (index < 0)
+            return false;
+         strncpy(lgame_id, &raw_game_id[0], (size_t)index);
+         lgame_id[index]     = '\0';
+         strncpy(rgame_id, &raw_game_id[index + 1], __len - 1);
+         rgame_id[__len - 1] = '\0';
+         _len                = strlcat(s, lgame_id, len);
+         s[  _len]           = '-';
+         s[++_len]           = '\0';
+         strlcpy(s + _len, rgame_id, len - _len);
+      }
+      else if (__len <= 7)
+      {
+         strncpy(s, raw_game_id, 7);
+         s[7] = '\0';
+      }
+      else
+      {
+         strncpy(lgame_id, raw_game_id, 7);
+         lgame_id[7]          = '\0';
+         strncpy(rgame_id, &raw_game_id[__len - 2], __len - 1);
+         rgame_id[__len - 1]  = '\0';
+         _len                 = strlcat(s, lgame_id, len);
+         s[  _len]            = '-';
+         s[++_len]            = '\0';
+         strlcpy(s + _len, rgame_id, len - _len);
+      }
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else if (raw_game_id[0] == 'T')
+   {
+      strncpy(lgame_id, raw_game_id, 1);
+      lgame_id[1]          = '\0';
+      strncpy(rgame_id, &raw_game_id[1], __len - 1);
+      rgame_id[__len - 1]  = '\0';
+      _len                 = strlcpy(pre_game_id, lgame_id, sizeof(pre_game_id) - 2);
+      pre_game_id[  _len]  = '-';
+      pre_game_id[++_len]  = '\0';
+      strlcpy(pre_game_id + _len, rgame_id, sizeof(pre_game_id) - _len);
+      total_hyphens_recalc = string_count_occurrences_single_character(pre_game_id, '-');
+
+      if (total_hyphens_recalc >= 2)
+      {
+         index             = string_index_last_occurance(pre_game_id, '-');
+         if (index < 0)
+            return false;
+         strncpy(lgame_id, pre_game_id, (size_t)index);
+         lgame_id[index]   = '\0';
+         ___len            = strlen(pre_game_id);
+      }
+      else
+      {
+         ___len = strlen(pre_game_id) - 1;
+         if (___len <= 8)
+         {
+            strncpy(s, pre_game_id, 8);
+            s[8] = '\0';
+            cue_append_multi_disc_suffix(s, filename);
+            return true;
+         }
+         strncpy(lgame_id, pre_game_id, 7);
+         lgame_id[7] = '\0';
+      }
+      strncpy(rgame_id, &pre_game_id[___len - 2], ___len - 1);
+      rgame_id[___len - 1] = '\0';
+      _len                        = strlcat(s, lgame_id, len);
+      s[  _len]                   = '-';
+      s[++_len]                   = '\0';
+      strlcpy(s + _len, rgame_id, len - _len);
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else if (raw_game_id[0] == 'H'
+         && raw_game_id[1] == 'D'
+         && raw_game_id[2] == 'R'
+         && raw_game_id[3] == '-')
+   {
+      if (total_hyphens >= 2)
+      {
+         index = string_index_last_occurance(raw_game_id, '-');
+         if (index < 0)
+            return false;
+         strncpy(lgame_id, raw_game_id, index - 1);
+         lgame_id[index - 1]  = '\0';
+         strncpy(rgame_id, &raw_game_id[__len - 4], __len - 3);
+         rgame_id[__len - 3]  = '\0';
+         _len                 = strlcat(s, lgame_id, len);
+         s[  _len]            = '-';
+         s[++_len]            = '\0';
+         strlcpy(s + _len, rgame_id, len - _len);
+      }
+      else
+         strlcpy(s, raw_game_id, len);
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else if (raw_game_id[0] == 'M'
+         && raw_game_id[1] == 'K'
+         && raw_game_id[2] == '-')
+   {
+      if (__len <= 8)
+      {
+         /* For 8 chars serials in 'MK-xxxxx' format, we need to remove 'MK-' to match Redump database
+          * Sega GT being the only exception (MK-51053), we have to check if it's not that game first */
+         if (memcmp(raw_game_id, "MK-51053", STRLEN_CONST("MK-51053")) != 0)
+         {
+            strncpy(s, raw_game_id + 3, 5);
+            s[5] = '\0';
+         }
+         else
+         {
+            strncpy(s, raw_game_id, 8);
+            s[8] = '\0';
          }
       }
+      else
+      {
+         strncpy(lgame_id, raw_game_id, 8);
+         lgame_id[8]          = '\0';
+         strncpy(rgame_id, &raw_game_id[__len - 2], __len - 1);
+         rgame_id[__len - 1]  = '\0';
+         _len                 = strlcat(s, lgame_id, len);
+         s[  _len]            = '-';
+         s[++_len]            = '\0';
+         strlcpy(s + _len, rgame_id, len - _len);
+      }
+      cue_append_multi_disc_suffix(s, filename);
+      return true;
+   }
+   else
+   {
+      strlcpy(s, raw_game_id, len);
+      return true;
    }
 
-   return rv;
+   return false;
 }
 
-int detect_system(intfstream_t *fd, const char **system_name)
+size_t detect_wii_game(intfstream_t *fd, char *s, size_t len, const char *filename)
 {
-   int rv;
-   char magic[MAGIC_LEN];
-   int i;
-   int64_t read;
+   char raw_game_id[15];
 
-   RARCH_LOG("%s\n", msg_hash_to_str(MSG_COMPARING_WITH_KNOWN_MAGIC_NUMBERS));
+   /* Load raw serial or quit */
+   if (intfstream_seek(fd, 0x0000, SEEK_SET) < 0)
+      return 0;
+
+   if (intfstream_read(fd, raw_game_id, 6) <= 0)
+      return 0;
+
+   if (memcmp(raw_game_id, "WBFS", STRLEN_CONST("WBFS")) == 0)
+   {
+      if (intfstream_seek(fd, 0x0200, SEEK_SET) < 0)
+         return 0;
+      if (intfstream_read(fd, raw_game_id, 6) <= 0)
+         return 0;
+   }
+
+   if (     memcmp(raw_game_id, "RVZ", STRLEN_CONST("RVZ")) == 0
+         || memcmp(raw_game_id, "WIA", STRLEN_CONST("WIA")) == 0
+      )
+   {
+      if (intfstream_seek(fd, 0x0058, SEEK_SET) < 0)
+         return 0;
+      if (intfstream_read(fd, raw_game_id, 6) <= 0)
+         return 0;
+   }
+   raw_game_id[6] = '\0';
+
+   /** Scrub files with bad data and log **/
+   if (     raw_game_id[0] == '\0'
+         || raw_game_id[0] == ' ')
+   {
+#ifdef DEBUG
+      RARCH_LOG("[Scanner] Scrubbing: \"%s\".\n", filename);
+#endif
+      return 0;
+   }
+
+   cue_append_multi_disc_suffix(s, filename);
+   return strlcpy(s, raw_game_id, len);
+}
+
+int detect_system(intfstream_t *fd, const char **system_name, const char * filename)
+{
+   int i;
+   char magic[50];
+#ifdef DEBUG
+   RARCH_LOG("[Scanner] %s\n", msg_hash_to_str(MSG_COMPARING_WITH_KNOWN_MAGIC_NUMBERS));
+#endif
    for (i = 0; MAGIC_NUMBERS[i].system_name != NULL; i++)
    {
-      intfstream_seek(fd, MAGIC_NUMBERS[i].offset, SEEK_SET);
-
-      read = intfstream_read(fd, magic, MAGIC_LEN);
-      if (read < 0)
+      if (intfstream_seek(fd, MAGIC_NUMBERS[i].offset, SEEK_SET) >= 0)
       {
-         RARCH_LOG("Could not read data at offset %d: %s\n",
-               MAGIC_NUMBERS[i].offset, strerror(errno));
-         rv = -errno;
-         goto clean;
-      }
-
-      if (read < MAGIC_LEN)
-         continue;
-
-      if (memcmp(MAGIC_NUMBERS[i].magic, magic, MAGIC_LEN) == 0)
-      {
-         *system_name = MAGIC_NUMBERS[i].system_name;
-         rv = 0;
-         goto clean;
+         size_t _len = strlen(MAGIC_NUMBERS[i].magic);
+         if (intfstream_read(fd, magic, _len) > 0)
+         {
+            magic[_len] = '\0';
+            if (memcmp(MAGIC_NUMBERS[i].magic, magic, _len) == 0)
+            {
+               *system_name = MAGIC_NUMBERS[i].system_name;
+#ifdef DEBUG
+               RARCH_LOG("[Scanner] Name: %s\n", filename);
+               RARCH_LOG("[Scanner] System: %s\n", MAGIC_NUMBERS[i].system_name);
+#endif
+               return true;
+            }
+         }
       }
    }
 
-   intfstream_seek(fd, 0x8008, SEEK_SET);
-   if (intfstream_read(fd, magic, 8) > 0)
-   {
-      magic[8] = '\0';
-      if (!string_is_empty(magic) &&
-            string_is_equal(magic, "PSP GAME"))
-      {
-         *system_name = "psp\0";
-         rv = 0;
-         goto clean;
-      }
-   }
-
-   RARCH_LOG("%s\n", msg_hash_to_str(MSG_COULD_NOT_FIND_COMPATIBLE_SYSTEM));
-   rv = -EINVAL;
-
-clean:
-   return rv;
+#ifdef DEBUG
+   RARCH_LOG("[Scanner] Name: %s\n", filename);
+   RARCH_LOG("[Scanner] System: Unknown\n");
+#endif
+   return false;
 }
 
 static int64_t intfstream_get_file_size(const char *path)
@@ -430,32 +1071,34 @@ static int64_t intfstream_get_file_size(const char *path)
 }
 
 static bool update_cand(int64_t *cand_index, int64_t *last_index,
-                        uint64_t *largest, char *last_file, uint64_t *offset,
-                        uint64_t *size, char *track_path, uint64_t max_len)
+      uint64_t *largest, char *last_file, uint64_t *offset,
+      size_t *size, char *s, size_t len)
 {
    if (*cand_index != -1)
    {
       if ((uint64_t)(*last_index - *cand_index) > *largest)
       {
+         size_t _len;
          *largest    = *last_index - *cand_index;
-         strlcpy(track_path, last_file, (size_t)max_len);
+         _len        = strlcpy(s, last_file, len);
          *offset     = *cand_index;
-         *size       = *largest;
+         *size       = (size_t)*largest;
          *cand_index = -1;
-         return true;
+         return _len;
       }
-      *cand_index = -1;
+      *cand_index    = -1;
    }
-   return false;
+   return 0;
 }
 
 int cue_find_track(const char *cue_path, bool first,
-      uint64_t *offset, uint64_t *size, char *track_path, uint64_t max_len)
+      uint64_t *offset, size_t *size, char *s, size_t len)
 {
    int rv;
    intfstream_info_t info;
-   char *tmp_token            = (char*)malloc(MAX_TOKEN_LEN);
-   char *last_file            = (char*)malloc(PATH_MAX_LENGTH + 1);
+   char tmp_token[MAX_TOKEN_LEN];
+   char last_file[PATH_MAX_LENGTH];
+   char cue_dir[DIR_MAX_LENGTH];
    intfstream_t *fd           = NULL;
    int64_t last_index         = -1;
    int64_t cand_index         = -1;
@@ -464,32 +1107,33 @@ int cue_find_track(const char *cue_path, bool first,
    uint64_t largest             = 0;
    int64_t volatile file_size = -1;
    bool is_data               = false;
-   char *cue_dir              = (char*)malloc(PATH_MAX_LENGTH);
-   cue_dir[0]                 = '\0';
+   cue_dir[0] = last_file[0]  = '\0';
 
-   fill_pathname_basedir(cue_dir, cue_path, PATH_MAX_LENGTH);
+   fill_pathname_basedir(cue_dir, cue_path, sizeof(cue_dir));
 
-   info.type        = INTFSTREAM_FILE;
-   fd               = (intfstream_t*)intfstream_init(&info);
+   info.type                  = INTFSTREAM_FILE;
 
-   if (!fd)
+   if (!(fd = (intfstream_t*)intfstream_init(&info)))
       goto error;
 
    if (!intfstream_open(fd, cue_path,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE))
    {
-      RARCH_LOG("Could not open CUE file '%s': %s\n", cue_path,
-            strerror(errno));
+#ifdef DEBUG
+      RARCH_LOG("[Scanner] Could not open CUE file \"%s\".\n", cue_path);
+#endif
       goto error;
    }
 
-   RARCH_LOG("Parsing CUE file '%s'...\n", cue_path);
+#ifdef DEBUG
+   RARCH_LOG("[Scanner] Parsing CUE file \"%s\"...\n", cue_path);
+#endif
 
    tmp_token[0] = '\0';
 
-   rv = -EINVAL;
+   rv = -1;
 
-   while (get_token(fd, tmp_token, MAX_TOKEN_LEN) > 0)
+   while (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) > 0)
    {
       if (string_is_equal_noncase(tmp_token, "FILE"))
       {
@@ -498,47 +1142,84 @@ int cue_find_track(const char *cue_path, bool first,
             last_index = file_size;
 
          /* We're changing files since the candidate, update it */
-         if (update_cand(&cand_index, &last_index, &largest, last_file, offset,
-                         size, track_path, max_len))
+         if (update_cand(&cand_index, &last_index,
+                  &largest, last_file, offset,
+                  size, s, len))
          {
             rv = 0;
             if (first)
                goto clean;
          }
 
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
-         fill_pathname_join(last_file, cue_dir, tmp_token, PATH_MAX_LENGTH);
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
+         fill_pathname_join_special(last_file, cue_dir,
+               tmp_token, sizeof(last_file));
 
          file_size = intfstream_get_file_size(last_file);
 
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
 
       }
       else if (string_is_equal_noncase(tmp_token, "TRACK"))
       {
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
          is_data = !string_is_equal_noncase(tmp_token, "AUDIO");
          ++track;
+
+         /* Special case: CD-i stores data in AUDIO-labeled tracks */
+         /* Check if track 1 is AUDIO but contains CD-i magic bytes */
+         if (!is_data && track == 1 && last_file[0] != '\0')
+         {
+            intfstream_t *track_fd = NULL;
+            intfstream_info_t track_info;
+            uint8_t magic_buf[12];
+            const uint8_t cdi_magic[] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00};
+
+            track_info.type = INTFSTREAM_FILE;
+            if ((track_fd = (intfstream_t*)intfstream_init(&track_info)))
+            {
+               if (intfstream_open(track_fd, last_file,
+                     RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE))
+               {
+                  if (intfstream_read(track_fd, magic_buf, sizeof(magic_buf)) == sizeof(magic_buf))
+                  {
+                     if (memcmp(magic_buf, cdi_magic, sizeof(cdi_magic)) == 0)
+                     {
+                        is_data = true;  /* CD-i AUDIO track contains data */
+#ifdef DEBUG
+                        RARCH_LOG("[Scanner] Detected CD-i data in AUDIO track 1\n");
+#endif
+                     }
+                  }
+                  intfstream_close(track_fd);
+               }
+               free(track_fd);
+            }
+         }
       }
       else if (string_is_equal_noncase(tmp_token, "INDEX"))
       {
-         int m, s, f;
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
+         int _m, _s, _f;
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
 
-         if (sscanf(tmp_token, "%02d:%02d:%02d", &m, &s, &f) < 3)
+         if (sscanf(tmp_token, "%02d:%02d:%02d", &_m, &_s, &_f) < 3)
          {
-            RARCH_LOG("Error parsing time stamp '%s'\n", tmp_token);
+#ifdef DEBUG
+            RARCH_LOG("[Scanner] Error parsing time stamp \"%s\".\n", tmp_token);
+#endif
             goto error;
          }
 
-         last_index = (size_t) (((m * 60 + s) * 75) + f) * 2352;
+         last_index = (size_t)(((_m * 60 + _s) * 75) + _f) * 2352;
 
          /* If we've changed tracks since the candidate, update it */
-         if (cand_track != -1 && track != cand_track &&
-             update_cand(&cand_index, &last_index, &largest, last_file, offset,
-                         size, track_path, max_len))
+         if (     (cand_track != -1)
+               && (track != cand_track)
+               && update_cand(&cand_index, &last_index, &largest,
+                last_file, offset,
+                size, s, len))
          {
             rv = 0;
             if (first)
@@ -559,233 +1240,176 @@ int cue_find_track(const char *cue_path, bool first,
    if (file_size != -1)
       last_index = file_size;
 
-   if (update_cand(&cand_index, &last_index, &largest, last_file, offset,
-                   size, track_path, max_len))
+   if (update_cand(&cand_index, &last_index,
+            &largest, last_file, offset,
+            size, s, len))
       rv = 0;
 
 clean:
-   free(cue_dir);
-   free(tmp_token);
-   free(last_file);
    intfstream_close(fd);
    free(fd);
    return rv;
 
 error:
-   free(cue_dir);
-   free(tmp_token);
-   free(last_file);
    if (fd)
    {
       intfstream_close(fd);
       free(fd);
    }
-   return -errno;
+   return -1;
 }
 
 bool cue_next_file(intfstream_t *fd,
-      const char *cue_path, char *path, uint64_t max_len)
+      const char *cue_path, char *s, uint64_t len)
 {
-   bool rv                    = false;
-   char *tmp_token            = (char*)malloc(MAX_TOKEN_LEN);
-   char *cue_dir              = (char*)malloc(PATH_MAX_LENGTH);
-   cue_dir[0]                 = '\0';
-
-   fill_pathname_basedir(cue_dir, cue_path, PATH_MAX_LENGTH);
+   char tmp_token[MAX_TOKEN_LEN];
 
    tmp_token[0] = '\0';
 
-   while (get_token(fd, tmp_token, MAX_TOKEN_LEN) > 0)
+   while (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) > 0)
    {
       if (string_is_equal_noncase(tmp_token, "FILE"))
       {
-         get_token(fd, tmp_token, MAX_TOKEN_LEN);
-         fill_pathname_join(path, cue_dir, tmp_token, (size_t)max_len);
-         rv = true;
-         break;
+         char cue_dir[DIR_MAX_LENGTH];
+         fill_pathname_basedir(cue_dir, cue_path, sizeof(cue_dir));
+         task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
+         fill_pathname_join_special(s, cue_dir, tmp_token, (size_t)len);
+         return true;
       }
    }
 
-   free(cue_dir);
-   free(tmp_token);
-   return rv;
+   return false;
 }
 
-int gdi_find_track(const char *gdi_path, bool first,
-      char *track_path, uint64_t max_len)
+int gdi_find_track(const char *gdi_path, bool first, char *s, size_t len)
 {
-   int rv;
    intfstream_info_t info;
-   char *tmp_token   = (char*)malloc(MAX_TOKEN_LEN);
+   char tmp_token[MAX_TOKEN_LEN];
    intfstream_t *fd  = NULL;
    uint64_t largest  = 0;
+   int rv            = -1;
    int size          = -1;
    int mode          = -1;
    int64_t file_size = -1;
 
    info.type         = INTFSTREAM_FILE;
 
-   fd                = (intfstream_t*)intfstream_init(&info);
-
-   if (!fd)
+   if (!(fd = (intfstream_t*)intfstream_init(&info)))
       goto error;
 
    if (!intfstream_open(fd, gdi_path,
             RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE))
    {
-      RARCH_LOG("Could not open GDI file '%s': %s\n", gdi_path,
-            strerror(errno));
+#ifdef DEBUG
+      RARCH_LOG("[Scanner] Could not open GDI file \"%s\".\n", gdi_path);
+#endif
       goto error;
    }
 
-   RARCH_LOG("Parsing GDI file '%s'...\n", gdi_path);
+#ifdef DEBUG
+   RARCH_LOG("[Scanner] Parsing GDI file \"%s\"...\n", gdi_path);
+#endif
 
    tmp_token[0] = '\0';
 
-   rv = -EINVAL;
-
    /* Skip track count */
-   get_token(fd, tmp_token, MAX_TOKEN_LEN);
+   task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
 
    /* Track number */
-   while (get_token(fd, tmp_token, MAX_TOKEN_LEN) > 0)
+   while (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) > 0)
    {
       /* Offset */
-      if (get_token(fd, tmp_token, MAX_TOKEN_LEN) <= 0)
-      {
-         errno = EINVAL;
+      if (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) <= 0)
          goto error;
-      }
 
       /* Mode */
-      if (get_token(fd, tmp_token, MAX_TOKEN_LEN) <= 0)
-      {
-         errno = EINVAL;
+      if (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) <= 0)
          goto error;
-      }
+
       mode = atoi(tmp_token);
 
       /* Sector size */
-      if (get_token(fd, tmp_token, MAX_TOKEN_LEN) <= 0)
-      {
-         errno = EINVAL;
+      if (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) <= 0)
          goto error;
-      }
+
       size = atoi(tmp_token);
 
       /* File name */
-      if (get_token(fd, tmp_token, MAX_TOKEN_LEN) <= 0)
-      {
-         errno = EINVAL;
+      if (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) <= 0)
          goto error;
-      }
 
       /* Check for data track */
       if (!(mode == 0 && size == 2352))
       {
-         char *last_file   = (char*)malloc(PATH_MAX_LENGTH + 1);
-         char *gdi_dir     = (char*)malloc(PATH_MAX_LENGTH);
+         char last_file[PATH_MAX_LENGTH];
+         char gdi_dir[DIR_MAX_LENGTH];
 
-         gdi_dir[0]        = '\0';
+         fill_pathname_basedir(gdi_dir, gdi_path, sizeof(gdi_dir));
+         fill_pathname_join_special(last_file,
+               gdi_dir, tmp_token, sizeof(last_file));
 
-         fill_pathname_basedir(gdi_dir, gdi_path, PATH_MAX_LENGTH);
-
-         fill_pathname_join(last_file,
-               gdi_dir, tmp_token, PATH_MAX_LENGTH);
-         file_size = intfstream_get_file_size(last_file);
-         if (file_size < 0)
-         {
-            free(gdi_dir);
-            free(last_file);
+         if ((file_size = intfstream_get_file_size(last_file)) < 0)
             goto error;
-         }
 
          if ((uint64_t)file_size > largest)
          {
-            strlcpy(track_path, last_file, (size_t)max_len);
+            strlcpy(s, last_file, len);
 
             rv      = 0;
             largest = file_size;
 
             if (first)
-            {
-               free(gdi_dir);
-               free(last_file);
                goto clean;
-            }
          }
-         free(gdi_dir);
-         free(last_file);
       }
 
       /* Disc offset (not used?) */
-      if (get_token(fd, tmp_token, MAX_TOKEN_LEN) <= 0)
-      {
-         errno = EINVAL;
+      if (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) <= 0)
          goto error;
-      }
    }
 
 clean:
-   free(tmp_token);
    intfstream_close(fd);
    free(fd);
    return rv;
 
 error:
-   free(tmp_token);
    if (fd)
    {
       intfstream_close(fd);
       free(fd);
    }
-   return -errno;
+   return -1;
 }
 
-bool gdi_next_file(intfstream_t *fd, const char *gdi_path,
-      char *path, uint64_t max_len)
+size_t gdi_next_file(intfstream_t *fd, const char *gdi_path,
+      char *s, size_t len)
 {
-   bool rv         = false;
-   char *tmp_token = (char*)malloc(MAX_TOKEN_LEN);
-   int64_t offset  = -1;
+   char tmp_token[MAX_TOKEN_LEN];
 
    tmp_token[0]    = '\0';
 
    /* Skip initial track count */
-   offset = intfstream_tell(fd);
-   if (offset == 0)
-      get_token(fd, tmp_token, MAX_TOKEN_LEN);
+   if (intfstream_tell(fd) == 0)
+      task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
 
-   /* Track number */
-   get_token(fd, tmp_token, MAX_TOKEN_LEN);
-
-   /* Offset */
-   get_token(fd, tmp_token, MAX_TOKEN_LEN);
-
-   /* Mode */
-   get_token(fd, tmp_token, MAX_TOKEN_LEN);
-
-   /* Sector size */
-   get_token(fd, tmp_token, MAX_TOKEN_LEN);
+   task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)); /* Track number */
+   task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)); /* Offset       */
+   task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)); /* Mode         */
+   task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)); /* Sector size  */
 
    /* File name */
-   if (get_token(fd, tmp_token, MAX_TOKEN_LEN) > 0)
+   if (task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token)) > 0)
    {
-      char *gdi_dir   = (char*)malloc(PATH_MAX_LENGTH);
-
-      gdi_dir[0]      = '\0';
-
-      fill_pathname_basedir(gdi_dir, gdi_path, PATH_MAX_LENGTH);
-
-      fill_pathname_join(path, gdi_dir, tmp_token, (size_t)max_len);
-      rv = true;
+      size_t _len;
+      char gdi_dir[DIR_MAX_LENGTH];
+      fill_pathname_basedir(gdi_dir, gdi_path, sizeof(gdi_dir));
+      _len = fill_pathname_join_special(s, gdi_dir, tmp_token, len);
 
       /* Disc offset */
-      get_token(fd, tmp_token, MAX_TOKEN_LEN);
-
-      free(gdi_dir);
+      task_database_cue_get_token(fd, tmp_token, sizeof(tmp_token));
+      return _len;
    }
 
-   free(tmp_token);
-   return rv;
+   return 0;
 }

@@ -52,13 +52,7 @@
 #include "mbedtls/pkcs12.h"
 #endif
 
-#if defined(MBEDTLS_PLATFORM_C)
-#include "mbedtls/platform.h"
-#else
 #include <stdlib.h>
-#define mbedtls_calloc    calloc
-#define mbedtls_free       free
-#endif
 
 #if defined(MBEDTLS_FS_IO)
 #include "arc4_alt.h"
@@ -89,7 +83,7 @@ int mbedtls_pk_load_file( const char *path, unsigned char **buf, size_t *n )
     *n = (size_t) size;
 
     if( *n + 1 == 0 ||
-        ( *buf = mbedtls_calloc( 1, *n + 1 ) ) == NULL )
+        ( *buf = (unsigned char*)calloc( 1, *n + 1 ) ) == NULL )
     {
         fclose( f );
         return( MBEDTLS_ERR_PK_ALLOC_FAILED );
@@ -98,7 +92,7 @@ int mbedtls_pk_load_file( const char *path, unsigned char **buf, size_t *n )
     if( fread( *buf, 1, *n, f ) != *n )
     {
         fclose( f );
-        mbedtls_free( *buf );
+        free( *buf );
         return( MBEDTLS_ERR_PK_FILE_IO_ERROR );
     }
 
@@ -132,7 +126,7 @@ int mbedtls_pk_parse_keyfile( mbedtls_pk_context *ctx,
                 (const unsigned char *) pwd, strlen( pwd ) );
 
     mbedtls_zeroize( buf, n );
-    mbedtls_free( buf );
+    free( buf );
 
     return( ret );
 }
@@ -152,7 +146,7 @@ int mbedtls_pk_parse_public_keyfile( mbedtls_pk_context *ctx, const char *path )
     ret = mbedtls_pk_parse_public_key( ctx, buf, n );
 
     mbedtls_zeroize( buf, n );
-    mbedtls_free( buf );
+    free( buf );
 
     return( ret );
 }
@@ -312,7 +306,7 @@ static int pk_group_from_specified( const mbedtls_asn1_buf *params, mbedtls_ecp_
     p += len;
 
     /* Ignore seed BIT STRING OPTIONAL */
-    if( ( ret = mbedtls_asn1_get_tag( &p, end_curve, &len, MBEDTLS_ASN1_BIT_STRING ) ) == 0 )
+    if( (mbedtls_asn1_get_tag( &p, end_curve, &len, MBEDTLS_ASN1_BIT_STRING)) == 0 )
         p += len;
 
     if( p != end_curve )
@@ -322,25 +316,23 @@ static int pk_group_from_specified( const mbedtls_asn1_buf *params, mbedtls_ecp_
     /*
      * ECPoint ::= OCTET STRING
      */
-    if( ( ret = mbedtls_asn1_get_tag( &p, end, &len, MBEDTLS_ASN1_OCTET_STRING ) ) != 0 )
+    if ((ret = mbedtls_asn1_get_tag( &p, end, &len, MBEDTLS_ASN1_OCTET_STRING ) ) != 0 )
         return( MBEDTLS_ERR_PK_KEY_INVALID_FORMAT + ret );
 
-    if( ( ret = mbedtls_ecp_point_read_binary( grp, &grp->G,
-                                      ( const unsigned char *) p, len ) ) != 0 )
+    if ((ret = mbedtls_ecp_point_read_binary( grp, &grp->G,
+                ( const unsigned char *) p, len ) ) != 0 )
     {
         /*
          * If we can't read the point because it's compressed, cheat by
          * reading only the X coordinate and the parity bit of Y.
          */
-        if( ret != MBEDTLS_ERR_ECP_FEATURE_UNAVAILABLE ||
-            ( p[0] != 0x02 && p[0] != 0x03 ) ||
-            len != mbedtls_mpi_size( &grp->P ) + 1 ||
-            mbedtls_mpi_read_binary( &grp->G.X, p + 1, len - 1 ) != 0 ||
-            mbedtls_mpi_lset( &grp->G.Y, p[0] - 2 ) != 0 ||
-            mbedtls_mpi_lset( &grp->G.Z, 1 ) != 0 )
-        {
+        if (ret != MBEDTLS_ERR_ECP_FEATURE_UNAVAILABLE
+            || ( p[0] != 0x02 && p[0] != 0x03 )
+            || len != mbedtls_mpi_size( &grp->P ) + 1
+            || mbedtls_mpi_read_binary( &grp->G.X, p + 1, len - 1 ) != 0
+            || mbedtls_mpi_lset( &grp->G.Y, p[0] - 2 ) != 0
+            || mbedtls_mpi_lset( &grp->G.Z, 1 ) != 0 )
             return( MBEDTLS_ERR_PK_KEY_INVALID_FORMAT );
-        }
     }
 
     p += len;
@@ -348,16 +340,15 @@ static int pk_group_from_specified( const mbedtls_asn1_buf *params, mbedtls_ecp_
     /*
      * order INTEGER
      */
-    if( ( ret = mbedtls_asn1_get_mpi( &p, end, &grp->N ) ) != 0 )
-        return( MBEDTLS_ERR_PK_KEY_INVALID_FORMAT + ret );
+    if ((ret = mbedtls_asn1_get_mpi( &p, end, &grp->N)) != 0)
+        return( MBEDTLS_ERR_PK_KEY_INVALID_FORMAT + ret);
 
     grp->nbits = mbedtls_mpi_bitlen( &grp->N );
 
     /*
      * Allow optional elements by purposefully not enforcing p == end here.
      */
-
-    return( 0 );
+    return 0;
 }
 
 /*
@@ -525,12 +516,12 @@ static int pk_get_rsapubkey( unsigned char **p,
         return( MBEDTLS_ERR_PK_INVALID_PUBKEY +
                 MBEDTLS_ERR_ASN1_LENGTH_MISMATCH );
 
-    if( ( ret = mbedtls_rsa_check_pubkey( rsa ) ) != 0 )
-        return( MBEDTLS_ERR_PK_INVALID_PUBKEY );
+    if( (mbedtls_rsa_check_pubkey(rsa)) != 0 )
+        return MBEDTLS_ERR_PK_INVALID_PUBKEY;
 
     rsa->len = mbedtls_mpi_size( &rsa->N );
 
-    return( 0 );
+    return 0;
 }
 #endif /* MBEDTLS_RSA_C */
 
@@ -1191,22 +1182,18 @@ int mbedtls_pk_parse_key( mbedtls_pk_context *pk,
      * error
      */
 #if defined(MBEDTLS_PKCS12_C) || defined(MBEDTLS_PKCS5_C)
-    if( ( ret = pk_parse_key_pkcs8_encrypted_der( pk, key, keylen,
-                                                  pwd, pwdlen ) ) == 0 )
-    {
-        return( 0 );
-    }
+    if( ( ret = pk_parse_key_pkcs8_encrypted_der(pk, key, keylen,
+                pwd, pwdlen ) ) == 0 )
+       return 0;
 
     mbedtls_pk_free( pk );
 
     if( ret == MBEDTLS_ERR_PK_PASSWORD_MISMATCH )
-    {
-        return( ret );
-    }
+       return ret;
 #endif /* MBEDTLS_PKCS12_C || MBEDTLS_PKCS5_C */
 
-    if( ( ret = pk_parse_key_pkcs8_unencrypted_der( pk, key, keylen ) ) == 0 )
-        return( 0 );
+    if ((pk_parse_key_pkcs8_unencrypted_der( pk, key, keylen)) == 0)
+       return 0;
 
     mbedtls_pk_free( pk );
 
@@ -1214,11 +1201,9 @@ int mbedtls_pk_parse_key( mbedtls_pk_context *pk,
     if( ( pk_info = mbedtls_pk_info_from_type( MBEDTLS_PK_RSA ) ) == NULL )
         return( MBEDTLS_ERR_PK_UNKNOWN_PK_ALG );
 
-    if( ( ret = mbedtls_pk_setup( pk, pk_info                           ) ) != 0 ||
-        ( ret = pk_parse_key_pkcs1_der( mbedtls_pk_rsa( *pk ), key, keylen ) ) == 0 )
-    {
-        return( 0 );
-    }
+    if(    (mbedtls_pk_setup(pk, pk_info)) != 0
+        || (pk_parse_key_pkcs1_der( mbedtls_pk_rsa(*pk), key, keylen)) == 0)
+       return 0;
 
     mbedtls_pk_free( pk );
 #endif /* MBEDTLS_RSA_C */
@@ -1227,11 +1212,9 @@ int mbedtls_pk_parse_key( mbedtls_pk_context *pk,
     if( ( pk_info = mbedtls_pk_info_from_type( MBEDTLS_PK_ECKEY ) ) == NULL )
         return( MBEDTLS_ERR_PK_UNKNOWN_PK_ALG );
 
-    if( ( ret = mbedtls_pk_setup( pk, pk_info                         ) ) != 0 ||
-        ( ret = pk_parse_key_sec1_der( mbedtls_pk_ec( *pk ), key, keylen ) ) == 0 )
-    {
-        return( 0 );
-    }
+    if(    (mbedtls_pk_setup( pk, pk_info)) != 0
+        || (pk_parse_key_sec1_der( mbedtls_pk_ec( *pk ), key, keylen)) == 0 )
+       return 0;
 
     mbedtls_pk_free( pk );
 #endif /* MBEDTLS_ECP_C */

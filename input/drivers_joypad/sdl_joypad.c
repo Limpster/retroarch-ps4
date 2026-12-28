@@ -2,6 +2,7 @@
  *  Copyright (C) 2010-2014 - Hans-Kristian Arntzen
  *  Copyright (C) 2011-2017 - Daniel De Matteis
  *  Copyright (C) 2014-2017 - Higor Euripedes
+ *  Copyright (C)      2023 - Carlo Refice
  *
  *  RetroArch is free software: you can redistribute it and/or modify it under the terms
  *  of the GNU General Public License as published by the Free Software Found-
@@ -26,13 +27,16 @@
 #include "../../tasks/tasks_internal.h"
 #include "../../verbosity.h"
 
+#define SDL_SUPPORTS_RUMBLE  SDL_VERSION_ATLEAST(2, 0, 9)
+#define SDL_SUPPORTS_SENSORS SDL_VERSION_ATLEAST(2, 0, 14)
+
 typedef struct _sdl_joypad
 {
    SDL_Joystick *joypad;
 #ifdef HAVE_SDL2
    SDL_GameController *controller;
    SDL_Haptic *haptic;
-   int rumble_effect; /* -1 = not initialized, -2 = error/unsupported */
+   int rumble_effect; /* -1 = not initialized, -2 = error/unsupported, -3 = use SDL_JoystickRumble instead of haptic */
 #endif
    unsigned num_axes;
    unsigned num_buttons;
@@ -42,15 +46,10 @@ typedef struct _sdl_joypad
 #endif
 } sdl_joypad_t;
 
-#ifdef HAVE_SDL2
-const int g_subsystem = SDL_INIT_GAMECONTROLLER;
-#else
-const int g_subsystem = SDL_INIT_JOYSTICK;
-#endif
-
+/* TODO/FIXME - static globals */
 static sdl_joypad_t sdl_pads[MAX_USERS];
 #ifdef HAVE_SDL2
-static bool g_has_haptic;
+static bool g_has_haptic                = false;
 #endif
 
 static const char *sdl_joypad_name(unsigned pad)
@@ -123,7 +122,7 @@ static void sdl_pad_connect(unsigned id)
 
    if (!success)
    {
-      RARCH_ERR("[SDL]: Couldn't open joystick #%u: %s.\n", id, SDL_GetError());
+      RARCH_ERR("[SDL] Couldn't open joystick #%u: %s.\n", id, SDL_GetError());
 
       if (pad->joypad)
          SDL_JoystickClose(pad->joypad);
@@ -143,18 +142,26 @@ static void sdl_pad_connect(unsigned id)
    vendor     = guid_ptr[0];
    product    = guid_ptr[1];
 #endif
+#ifdef WEBOS
+   if (vendor == 0x9999 && product == 0x9999)
+   {
+      RARCH_WARN("[SDL] Ignoring pad #%d (vendor: %d; product: %d).\n", id, vendor, product);
+      if (pad->joypad)
+         SDL_JoystickClose(pad->joypad);
+
+      pad->joypad = NULL;
+      return;
+   }
+#endif
 #endif
 
    input_autoconfigure_connect(
          sdl_joypad_name(id),
-         NULL,
+         NULL, NULL,
          sdl_joypad.ident,
          id,
          vendor,
          product);
-
-   RARCH_LOG("[SDL]: Device #%u (%04x:%04x) connected: %s.\n", id, vendor,
-             product, sdl_joypad_name(id));
 
 #ifdef HAVE_SDL2
    if (pad->controller)
@@ -175,7 +182,7 @@ static void sdl_pad_connect(unsigned id)
       pad->num_hats    = 0;
       pad->num_balls   = 0;
 
-      RARCH_LOG("[SDL]: Device #%u supports game controller api.\n", id);
+      /* SDL Device supports Game Controller API. */
    }
    else
    {
@@ -183,16 +190,18 @@ static void sdl_pad_connect(unsigned id)
       pad->num_buttons = SDL_JoystickNumButtons(pad->joypad);
       pad->num_hats    = SDL_JoystickNumHats(pad->joypad);
       pad->num_balls   = SDL_JoystickNumBalls(pad->joypad);
-
-      RARCH_LOG("[SDL]: Device #%u has: %u axes, %u buttons, %u hats and %u trackballs.\n",
-                id, pad->num_axes, pad->num_buttons, pad->num_hats, pad->num_balls);
    }
 
-   pad->haptic = g_has_haptic ? SDL_HapticOpenFromJoystick(pad->joypad) : NULL;
+   pad->haptic    = NULL;
 
-   if (g_has_haptic && !pad->haptic)
-      RARCH_WARN("[SDL]: Couldn't open haptic device of the joypad #%u: %s\n",
-                 id, SDL_GetError());
+   if (g_has_haptic)
+   {
+      pad->haptic = SDL_HapticOpenFromJoystick(pad->joypad);
+
+      if (!pad->haptic)
+         RARCH_WARN("[SDL] Couldn't open haptic device of the joypad #%u: %s.\n",
+               id, SDL_GetError());
+   }
 
    pad->rumble_effect = -1;
 
@@ -207,16 +216,20 @@ static void sdl_pad_connect(unsigned id)
       if (SDL_HapticEffectSupported(pad->haptic, &efx) == SDL_FALSE)
       {
          pad->rumble_effect = -2;
-         RARCH_WARN("[SDL]: Device #%u does not support rumble.\n", id);
+         RARCH_WARN("[SDL] Device #%u does not support leftright haptic effect.\n", id);
       }
    }
+#if SDL_SUPPORTS_RUMBLE
+   if (!pad->haptic || pad->rumble_effect == -2)
+   {
+      pad->rumble_effect = -3;
+      RARCH_LOG("[SDL] Falling back to joystick rumble.\n");
+   }
+#endif
 #else
    pad->num_axes    = SDL_JoystickNumAxes(pad->joypad);
    pad->num_buttons = SDL_JoystickNumButtons(pad->joypad);
    pad->num_hats    = SDL_JoystickNumHats(pad->joypad);
-
-   RARCH_LOG("[SDL]: Device #%u has: %u axes, %u buttons, %u hats.\n",
-             id, pad->num_axes, pad->num_buttons, pad->num_hats);
 #endif
 }
 
@@ -244,35 +257,55 @@ static void sdl_pad_disconnect(unsigned id)
 
 static void sdl_joypad_destroy(void)
 {
-   unsigned i;
+   int i;
    for (i = 0; i < MAX_USERS; i++)
       sdl_pad_disconnect(i);
 
-   SDL_QuitSubSystem(g_subsystem);
    memset(sdl_pads, 0, sizeof(sdl_pads));
 }
 
-static bool sdl_joypad_init(void *data)
+static void *sdl_joypad_init(void *data)
 {
-   unsigned i, num_sticks;
+   size_t i;
+   unsigned num_sticks;
+#ifdef HAVE_SDL2
+   uint32_t subsystem           = SDL_INIT_GAMECONTROLLER;
+#else
+   uint32_t subsystem           = SDL_INIT_JOYSTICK;
+#endif
+   uint32_t sdl_subsystem_flags = SDL_WasInit(0);
 
-   (void)data;
-
-   if (SDL_WasInit(0) == 0)
+   /* Initialise joystick/controller subsystem, if required */
+   if (sdl_subsystem_flags == 0)
    {
-      if (SDL_Init(g_subsystem) < 0)
-         return false;
+      if (SDL_Init(subsystem) < 0)
+         return NULL;
    }
-   else if (SDL_InitSubSystem(g_subsystem) < 0)
-      return false;
+   else if ((sdl_subsystem_flags & subsystem) == 0)
+   {
+      if (SDL_InitSubSystem(subsystem) < 0)
+         return NULL;
+   }
 
 #if HAVE_SDL2
    g_has_haptic = false;
-   if (SDL_InitSubSystem(SDL_INIT_HAPTIC) < 0)
-      RARCH_WARN("[SDL]: Failed to initialize haptic device support: %s\n",
-            SDL_GetError());
+
+   /* Initialise haptic subsystem, if required */
+   if ((sdl_subsystem_flags & SDL_INIT_HAPTIC) == 0)
+   {
+      if (SDL_InitSubSystem(SDL_INIT_HAPTIC) < 0)
+         RARCH_WARN("[SDL] Failed to initialize haptic device support: %s.\n",
+               SDL_GetError());
+      else
+         g_has_haptic = true;
+   }
    else
       g_has_haptic = true;
+
+#if SDL_SUPPORTS_RUMBLE
+   /* enable extended hid reports to support ps4/ps5 rumble over bluetooth */
+   SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
+#endif
 #endif
 
    memset(sdl_pads, 0, sizeof(sdl_pads));
@@ -295,87 +328,129 @@ static bool sdl_joypad_init(void *data)
       goto error;
 #endif
 
-   return true;
+   return (void*)-1;
 
 #ifndef HAVE_SDL2
 error:
    sdl_joypad_destroy();
-   return false;
+
+   return NULL;
 #endif
 }
 
-static bool sdl_joypad_button(unsigned port, uint16_t joykey)
+static int32_t sdl_joypad_button_state(
+      sdl_joypad_t *pad,
+      unsigned port, uint16_t joykey)
 {
-   unsigned hat_dir  = 0;
-   sdl_joypad_t *pad = (sdl_joypad_t*)&sdl_pads[port];
-   if (!pad || !pad->joypad)
-      return false;
-
-   hat_dir = GET_HAT_DIR(joykey);
+   unsigned hat_dir = GET_HAT_DIR(joykey);
    /* Check hat. */
    if (hat_dir)
    {
       uint8_t  dir;
-      uint16_t hat = GET_HAT(joykey);
+      uint16_t hat  = GET_HAT(joykey);
 
       if (hat >= pad->num_hats)
-         return false;
+         return 0;
 
       dir = sdl_pad_get_hat(pad, hat);
 
       switch (hat_dir)
       {
          case HAT_UP_MASK:
-            return dir & SDL_HAT_UP;
+            return (dir & SDL_HAT_UP);
          case HAT_DOWN_MASK:
-            return dir & SDL_HAT_DOWN;
+            return (dir & SDL_HAT_DOWN);
          case HAT_LEFT_MASK:
-            return dir & SDL_HAT_LEFT;
+            return (dir & SDL_HAT_LEFT);
          case HAT_RIGHT_MASK:
-            return dir & SDL_HAT_RIGHT;
+            return (dir & SDL_HAT_RIGHT);
          default:
             break;
       }
-      return false;
+      /* hat requested and no hat button down */
+   }
+   else if (joykey < pad->num_buttons)
+      return sdl_pad_get_button(pad, joykey);
+   return 0;
+}
+
+static int32_t sdl_joypad_button(unsigned port, uint16_t joykey)
+{
+   sdl_joypad_t *pad                    = (sdl_joypad_t*)&sdl_pads[port];
+   if (!pad || !pad->joypad)
+      return 0;
+   if (port >= MAX_USERS)
+      return 0;
+   return sdl_joypad_button_state(pad, port, joykey);
+}
+
+static int16_t sdl_joypad_axis_state(
+      sdl_joypad_t *pad,
+      unsigned port, uint32_t joyaxis)
+{
+   if (AXIS_NEG_GET(joyaxis) < pad->num_axes)
+   {
+      int16_t val  = sdl_pad_get_axis(pad, AXIS_NEG_GET(joyaxis));
+      if (val < 0)
+      {
+         /* Clamp - -0x8000 can cause trouble if we later abs() it. */
+         if (val < -0x7fff)
+            return -0x7fff;
+         return val;
+      }
+   }
+   else if (AXIS_POS_GET(joyaxis) < pad->num_axes)
+   {
+      int16_t val  = sdl_pad_get_axis(pad, AXIS_POS_GET(joyaxis));
+      if (val > 0)
+         return val;
    }
 
-   /* Check the button */
-   if (joykey < pad->num_buttons && sdl_pad_get_button(pad, joykey))
-      return true;
-
-   return false;
+   return 0;
 }
 
 static int16_t sdl_joypad_axis(unsigned port, uint32_t joyaxis)
 {
-   sdl_joypad_t *pad;
-   int16_t val       = 0;
+   sdl_joypad_t *pad = (sdl_joypad_t*)&sdl_pads[port];
+   if (!pad || !pad->joypad)
+      return false;
+   return sdl_joypad_axis_state(pad, port, joyaxis);
+}
 
-   if (joyaxis == AXIS_NONE)
+static int16_t sdl_joypad_state(
+      rarch_joypad_info_t *joypad_info,
+      const struct retro_keybind *binds,
+      unsigned port)
+{
+   int i;
+   int16_t ret                          = 0;
+   uint16_t port_idx                    = joypad_info->joy_idx;
+   sdl_joypad_t *pad                    = (sdl_joypad_t*)&sdl_pads[port_idx];
+
+   if (!pad || !pad->joypad)
+      return 0;
+   if (port_idx >= MAX_USERS)
       return 0;
 
-   pad = (sdl_joypad_t*)&sdl_pads[port];
-   if (!pad->joypad)
-      return false;
-
-   if (AXIS_NEG_GET(joyaxis) < pad->num_axes)
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
    {
-      val = sdl_pad_get_axis(pad, AXIS_NEG_GET(joyaxis));
-
-      if (val > 0)
-         val = 0;
-      else if (val < -0x7fff) /* -0x8000 can cause trouble if we later abs() it. */
-         val = -0x7fff;
-   }
-   else if (AXIS_POS_GET(joyaxis) < pad->num_axes)
-   {
-      val = sdl_pad_get_axis(pad, AXIS_POS_GET(joyaxis));
-
-      if (val < 0)
-         val = 0;
+      /* Auto-binds are per joypad, not per user. */
+      const uint64_t joykey  = (binds[i].joykey != NO_BTN)
+         ? binds[i].joykey  : joypad_info->auto_binds[i].joykey;
+      const uint32_t joyaxis = (binds[i].joyaxis != AXIS_NONE)
+         ? binds[i].joyaxis : joypad_info->auto_binds[i].joyaxis;
+      if (
+               (uint16_t)joykey != NO_BTN
+            && sdl_joypad_button_state(pad, port_idx, (uint16_t)joykey)
+         )
+         ret |= ( 1 << i);
+      else if (joyaxis != AXIS_NONE &&
+            ((float)abs(sdl_joypad_axis_state(pad, port_idx, joyaxis))
+             / 0x8000) > joypad_info->axis_threshold)
+         ret |= (1 << i);
    }
 
-   return val;
+   return ret;
 }
 
 static void sdl_joypad_poll(void)
@@ -413,7 +488,7 @@ static bool sdl_joypad_set_rumble(unsigned pad, enum retro_rumble_effect effect,
 
    memset(&efx, 0, sizeof(efx));
 
-   if (!joypad->joypad || !joypad->haptic)
+   if (!joypad->joypad)
       return false;
 
    efx.type             = SDL_HAPTIC_LEFTRIGHT;
@@ -432,12 +507,28 @@ static bool sdl_joypad_set_rumble(unsigned pad, enum retro_rumble_effect effect,
          return false;
    }
 
+#if SDL_SUPPORTS_RUMBLE
+   if (joypad->rumble_effect == -3)
+   {
+      if (SDL_JoystickRumble(joypad->joypad, efx.leftright.large_magnitude, efx.leftright.small_magnitude, efx.leftright.length) == -1)
+      {
+         RARCH_WARN("[SDL] Failed to rumble joypad %u: %s.\n",
+                    pad, SDL_GetError());
+         joypad->rumble_effect = -2;
+         return false;
+      }
+   }
+#endif
+
+   if (!joypad->haptic)
+      return false;
+
    if (joypad->rumble_effect == -1)
    {
-      joypad->rumble_effect = SDL_HapticNewEffect(sdl_pads[pad].haptic, &efx);
+      joypad->rumble_effect = SDL_HapticNewEffect(joypad->haptic, &efx);
       if (joypad->rumble_effect < 0)
       {
-         RARCH_WARN("[SDL]: Failed to create rumble effect for joypad %u: %s\n",
+         RARCH_WARN("[SDL] Failed to create rumble effect for joypad %u: %s.\n",
                     pad, SDL_GetError());
          joypad->rumble_effect = -2;
          return false;
@@ -451,7 +542,7 @@ static bool sdl_joypad_set_rumble(unsigned pad, enum retro_rumble_effect effect,
 
    if (SDL_HapticRunEffect(joypad->haptic, joypad->rumble_effect, 1) < 0)
    {
-      RARCH_WARN("[SDL]: Failed to set rumble effect on joypad %u: %s\n",
+      RARCH_WARN("[SDL] Failed to set rumble effect on joypad %u: %s.\n",
                           pad, SDL_GetError());
       return false;
    }
@@ -459,6 +550,85 @@ static bool sdl_joypad_set_rumble(unsigned pad, enum retro_rumble_effect effect,
    return true;
 }
 #endif
+
+static bool sdl_joypad_set_sensor_state(unsigned pad, enum retro_sensor_action action, unsigned rate)
+{
+   sdl_joypad_t *joypad = (sdl_joypad_t*)&sdl_pads[pad];
+   (void)joypad; /* maybe unused */
+
+   switch (action)
+   {
+#if SDL_SUPPORTS_SENSORS
+      case RETRO_SENSOR_GYROSCOPE_DISABLE:
+      case RETRO_SENSOR_GYROSCOPE_ENABLE:
+         if (SDL_GameControllerHasSensor(joypad->controller, SDL_SENSOR_GYRO))
+            return !SDL_GameControllerSetSensorEnabled(joypad->controller, SDL_SENSOR_GYRO,
+                  (SDL_bool)(action == RETRO_SENSOR_GYROSCOPE_ENABLE));
+         else
+            return false;
+
+      case RETRO_SENSOR_ACCELEROMETER_DISABLE:
+      case RETRO_SENSOR_ACCELEROMETER_ENABLE:
+         if (SDL_GameControllerHasSensor(joypad->controller, SDL_SENSOR_ACCEL))
+            return !SDL_GameControllerSetSensorEnabled(joypad->controller, SDL_SENSOR_ACCEL,
+                  (SDL_bool)(action == RETRO_SENSOR_ACCELEROMETER_ENABLE));
+         else
+            return false;
+#endif
+
+      default:
+         return false;
+   }
+   return false;
+}
+
+static bool sdl_joypad_get_sensor_input(unsigned pad, unsigned id, float *value)
+{
+#if SDL_SUPPORTS_SENSORS
+   sdl_joypad_t *joypad = (sdl_joypad_t*)&sdl_pads[pad];
+   SDL_SensorType sensor_type;
+   float sensor_data[3];
+
+   if (!joypad->controller)
+      return false;
+
+   if ((id >= RETRO_SENSOR_ACCELEROMETER_X) && (id <= RETRO_SENSOR_ACCELEROMETER_Z))
+      sensor_type = SDL_SENSOR_ACCEL;
+   else if ((id >= RETRO_SENSOR_GYROSCOPE_X) && (id <= RETRO_SENSOR_GYROSCOPE_Z))
+      sensor_type = SDL_SENSOR_GYRO;
+   else
+      return false;
+
+   if (SDL_GameControllerGetSensorData(joypad->controller, sensor_type, sensor_data, 3) < 0)
+      return false;
+
+   switch (id)
+   {
+      case RETRO_SENSOR_ACCELEROMETER_X:
+         *value = sensor_data[0] / SDL_STANDARD_GRAVITY;
+         break;
+      case RETRO_SENSOR_ACCELEROMETER_Y:
+         *value = sensor_data[2] / SDL_STANDARD_GRAVITY;
+         break;
+      case RETRO_SENSOR_ACCELEROMETER_Z:
+         *value = sensor_data[1] / SDL_STANDARD_GRAVITY;
+         break;
+      case RETRO_SENSOR_GYROSCOPE_X:
+         *value = sensor_data[0];
+         break;
+      case RETRO_SENSOR_GYROSCOPE_Y:
+         *value = -sensor_data[2];
+         break;
+      case RETRO_SENSOR_GYROSCOPE_Z:
+         *value = sensor_data[1];
+         break;
+   }
+
+   return true;
+#else
+   return false;
+#endif
+}
 
 static bool sdl_joypad_query_pad(unsigned pad)
 {
@@ -470,14 +640,18 @@ input_device_driver_t sdl_joypad = {
    sdl_joypad_query_pad,
    sdl_joypad_destroy,
    sdl_joypad_button,
+   sdl_joypad_state,
    NULL,
    sdl_joypad_axis,
    sdl_joypad_poll,
 #ifdef HAVE_SDL2
    sdl_joypad_set_rumble,
 #else
-   NULL,
+   NULL, /* set_rumble */
 #endif
+   NULL, /* set_rumble_gain */
+   sdl_joypad_set_sensor_state,
+   sdl_joypad_get_sensor_input,
    sdl_joypad_name,
 #ifdef HAVE_SDL2
    "sdl2",

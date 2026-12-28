@@ -31,30 +31,26 @@
 #include <retro_endianness.h>
 #include <string/stdstring.h>
 
-#include "../../retroarch.h"
+#include <defines/cocoa_defines.h>
+
+#include "../audio_driver.h"
 #include "../../verbosity.h"
 
 typedef struct coreaudio
 {
    slock_t *lock;
    scond_t *cond;
-
-#if (defined(__MACH__) && (defined(__ppc__) || defined(__ppc64__)))
+#if !HAS_MACOSX_10_12
    ComponentInstance dev;
 #else
    AudioComponentInstance dev;
 #endif
+   fifo_buffer_t *buffer;
+   size_t buffer_size;
    bool dev_alive;
    bool is_paused;
-
-   fifo_buffer_t *buffer;
    bool nonblock;
-   size_t buffer_size;
 } coreaudio_t;
-
-#if TARGET_OS_IOS
-static bool g_interrupted;
-#endif
 
 static void coreaudio_free(void *data)
 {
@@ -66,7 +62,7 @@ static void coreaudio_free(void *data)
    if (dev->dev_alive)
    {
       AudioOutputUnitStop(dev->dev);
-#if (defined(__MACH__) && (defined(__ppc__) || defined(__ppc64__)))
+#if !HAS_MACOSX_10_12
       CloseComponent(dev->dev);
 #else
       AudioComponentInstanceDispose(dev->dev);
@@ -82,7 +78,7 @@ static void coreaudio_free(void *data)
    free(dev);
 }
 
-static OSStatus audio_write_cb(void *userdata,
+static OSStatus coreaudio_audio_write_cb(void *userdata,
       AudioUnitRenderActionFlags *action_flags,
       const AudioTimeStamp *time_stamp, UInt32 bus_number,
       UInt32 number_frames, AudioBufferList *io_data)
@@ -103,45 +99,30 @@ static OSStatus audio_write_cb(void *userdata,
 
    slock_lock(dev->lock);
 
-   if (fifo_read_avail(dev->buffer) < write_avail)
+   if (FIFO_READ_AVAIL(dev->buffer) < write_avail)
    {
       *action_flags = kAudioUnitRenderAction_OutputIsSilence;
-
       /* Seems to be needed. */
       memset(outbuf, 0, write_avail);
-
-      slock_unlock(dev->lock);
-
-      /* Technically possible to deadlock without. */
-      scond_signal(dev->cond);
-      return noErr;
    }
-
-   fifo_read(dev->buffer, outbuf, write_avail);
+   else
+      fifo_read(dev->buffer, outbuf, write_avail);
    slock_unlock(dev->lock);
    scond_signal(dev->cond);
    return noErr;
 }
 
-#if TARGET_OS_IPHONE
-static void coreaudio_interrupt_listener(void *data, UInt32 interrupt_state)
+#if !TARGET_OS_IPHONE
+static void coreaudio_choose_output_device(coreaudio_t *dev, const char* device)
 {
-    (void)data;
-#if TARGET_OS_IOS
-    g_interrupted = (interrupt_state == kAudioSessionBeginInterruption);
-#endif
-}
-#else
-static void choose_output_device(coreaudio_t *dev, const char* device)
-{
-   unsigned i;
-   UInt32 deviceCount;
+   int i;
+   UInt32 device_count;
    AudioObjectPropertyAddress propaddr;
-   AudioDeviceID *devices              = NULL;
-   UInt32 size                         = 0;
+   AudioDeviceID *devices = NULL;
+   UInt32 size = 0;
 
    propaddr.mSelector = kAudioHardwarePropertyDevices;
-#if MAC_OS_X_VERSION_10_12
+#if HAS_MACOSX_10_12
    propaddr.mScope    = kAudioObjectPropertyScopeOutput;
 #else
    propaddr.mScope    = kAudioObjectPropertyScopeGlobal;
@@ -152,36 +133,35 @@ static void choose_output_device(coreaudio_t *dev, const char* device)
             &propaddr, 0, 0, &size) != noErr)
       return;
 
-   deviceCount = size / sizeof(AudioDeviceID);
-   devices     = (AudioDeviceID*)malloc(size);
+   device_count = size / sizeof(AudioDeviceID);
+   devices      = (AudioDeviceID*)malloc(size);
 
-   if (!devices || AudioObjectGetPropertyData(kAudioObjectSystemObject,
-            &propaddr, 0, 0, &size, devices) != noErr)
-      goto done;
-
-#if MAC_OS_X_VERSION_10_12
-#else
-   propaddr.mScope    = kAudioDevicePropertyScopeOutput;
-#endif
-   propaddr.mSelector = kAudioDevicePropertyDeviceName;
-
-   for (i = 0; i < deviceCount; i ++)
+   if (devices && AudioObjectGetPropertyData(kAudioObjectSystemObject,
+            &propaddr, 0, 0, &size, devices) == noErr)
    {
-      char device_name[1024];
-      device_name[0] = 0;
-      size           = 1024;
+#if HAS_MACOSX_10_12
+#else
+      propaddr.mScope    = kAudioDevicePropertyScopeOutput;
+#endif
+      propaddr.mSelector = kAudioDevicePropertyDeviceName;
 
-      if (AudioObjectGetPropertyData(devices[i],
-               &propaddr, 0, 0, &size, device_name) == noErr
-            && string_is_equal(device_name, device))
+      for (i = 0; i < (int)device_count; i ++)
       {
-         AudioUnitSetProperty(dev->dev, kAudioOutputUnitProperty_CurrentDevice,
-               kAudioUnitScope_Global, 0, &devices[i], sizeof(AudioDeviceID));
-         goto done;
+         char device_name[1024];
+         device_name[0] = 0;
+         size           = 1024;
+
+         if (AudioObjectGetPropertyData(devices[i],
+                  &propaddr, 0, 0, &size, device_name) == noErr
+               && string_is_equal(device_name, device))
+         {
+            AudioUnitSetProperty(dev->dev, kAudioOutputUnitProperty_CurrentDevice,
+                  kAudioUnitScope_Global, 0, &devices[i], sizeof(AudioDeviceID));
+            break;
+         }
       }
    }
 
-done:
    free(devices);
 }
 #endif
@@ -194,7 +174,7 @@ static void *coreaudio_init(const char *device,
    size_t fifo_size;
    UInt32 i_size;
    AudioStreamBasicDescription real_desc;
-#if (defined(__MACH__) && (defined(__ppc__) || defined(__ppc64__)))
+#if !HAS_MACOSX_10_12
    Component comp;
 #else
    AudioComponent comp;
@@ -204,9 +184,7 @@ static void *coreaudio_init(const char *device,
 #endif
    AURenderCallbackStruct cb               = {0};
    AudioStreamBasicDescription stream_desc = {0};
-   bool component_unavailable              = false;
-   static bool session_initialized         = false;
-#if (defined(__MACH__) && (defined(__ppc__) || defined(__ppc64__)))
+#if !HAS_MACOSX_10_12
    ComponentDescription desc               = {0};
 #else
    AudioComponentDescription desc          = {0};
@@ -216,50 +194,37 @@ static void *coreaudio_init(const char *device,
    if (!dev)
       return NULL;
 
-   (void)session_initialized;
-   (void)device;
-
    dev->lock = slock_new();
    dev->cond = scond_new();
 
-#if TARGET_OS_IOS
-   if (!session_initialized)
-   {
-      session_initialized = true;
-      AudioSessionInitialize(0, 0, coreaudio_interrupt_listener, 0);
-      AudioSessionSetActive(true);
-   }
-#endif
-
    /* Create AudioComponent */
-   desc.componentType = kAudioUnitType_Output;
+   desc.componentType         = kAudioUnitType_Output;
 #if TARGET_OS_IPHONE
-   desc.componentSubType = kAudioUnitSubType_RemoteIO;
+   desc.componentSubType      = kAudioUnitSubType_RemoteIO;
 #else
-   desc.componentSubType = kAudioUnitSubType_HALOutput;
+   desc.componentSubType      = kAudioUnitSubType_HALOutput;
 #endif
    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
 
-#if (defined(__MACH__) && (defined(__ppc__) || defined(__ppc64__)))
-   comp = FindNextComponent(NULL, &desc);
-#else
-   comp = AudioComponentFindNext(NULL, &desc);
-#endif
-   if (!comp)
+#if !HAS_MACOSX_10_12
+   if (!(comp = FindNextComponent(NULL, &desc)))
       goto error;
-
-#if (defined(__MACH__) && (defined(__ppc__) || defined(__ppc64__)))
-   component_unavailable = (OpenAComponent(comp, &dev->dev) != noErr);
 #else
-   component_unavailable = (AudioComponentInstanceNew(comp, &dev->dev) != noErr);
+   if (!(comp = AudioComponentFindNext(NULL, &desc)))
+      goto error;
 #endif
 
-   if (component_unavailable)
+#if !HAS_MACOSX_10_12
+   if ((OpenAComponent(comp, &dev->dev) != noErr))
       goto error;
+#else
+   if ((AudioComponentInstanceNew(comp, &dev->dev) != noErr))
+      goto error;
+#endif
 
 #if !TARGET_OS_IPHONE
    if (device)
-      choose_output_device(dev, device);
+      coreaudio_choose_output_device(dev, device);
 #endif
 
    dev->dev_alive                = true;
@@ -272,9 +237,11 @@ static void *coreaudio_init(const char *device,
    stream_desc.mBytesPerFrame    = 2 * sizeof(float);
    stream_desc.mFramesPerPacket  = 1;
    stream_desc.mFormatID         = kAudioFormatLinearPCM;
-   stream_desc.mFormatFlags      = kAudioFormatFlagIsFloat |
-      kAudioFormatFlagIsPacked | (is_little_endian() ?
-            0 : kAudioFormatFlagIsBigEndian);
+   stream_desc.mFormatFlags      = kAudioFormatFlagIsFloat
+                                 | kAudioFormatFlagIsPacked;
+
+   if (!is_little_endian())
+      stream_desc.mFormatFlags  |= kAudioFormatFlagIsBigEndian;
 
    if (AudioUnitSetProperty(dev->dev, kAudioUnitProperty_StreamFormat,
          kAudioUnitScope_Input, 0, &stream_desc, sizeof(stream_desc)) != noErr)
@@ -295,7 +262,7 @@ static void *coreaudio_init(const char *device,
    if (real_desc.mFormatID != stream_desc.mFormatID)
       goto error;
 
-   RARCH_LOG("[CoreAudio]: Using output sample rate of %.1f Hz\n",
+   RARCH_LOG("[CoreAudio] Using output sample rate of %.1f Hz.\n",
          (float)real_desc.mSampleRate);
    *new_rate = real_desc.mSampleRate;
 
@@ -308,7 +275,7 @@ static void *coreaudio_init(const char *device,
 #endif
 
    /* Set callbacks and finish up. */
-   cb.inputProc = audio_write_cb;
+   cb.inputProc       = coreaudio_audio_write_cb;
    cb.inputProcRefCon = dev;
 
    if (AudioUnitSetProperty(dev->dev, kAudioUnitProperty_SetRenderCallback,
@@ -322,11 +289,10 @@ static void *coreaudio_init(const char *device,
    fifo_size        *= 2 * sizeof(float);
    dev->buffer_size  = fifo_size;
 
-   dev->buffer       = fifo_new(fifo_size);
-   if (!dev->buffer)
+   if (!(dev->buffer = fifo_new(fifo_size)))
       goto error;
 
-   RARCH_LOG("[CoreAudio]: Using buffer size of %u bytes: (latency = %u ms)\n",
+   RARCH_LOG("[CoreAudio] Using buffer size of %u bytes: (latency = %u ms).\n",
          (unsigned)fifo_size, latency);
 
    if (AudioOutputUnitStart(dev->dev) != noErr)
@@ -335,35 +301,31 @@ static void *coreaudio_init(const char *device,
    return dev;
 
 error:
-   RARCH_ERR("[CoreAudio]: Failed to initialize driver ...\n");
+   RARCH_ERR("[CoreAudio] Failed to initialize driver.\n");
    coreaudio_free(dev);
    return NULL;
 }
 
-static ssize_t coreaudio_write(void *data, const void *buf_, size_t size)
+static ssize_t coreaudio_write(void *data, const void *buf_, size_t len)
 {
    coreaudio_t *dev   = (coreaudio_t*)data;
    const uint8_t *buf = (const uint8_t*)buf_;
-   size_t written     = 0;
+   size_t _len        = 0;
 
-#if TARGET_OS_IOS
-   while (!g_interrupted && size > 0)
-#else
-   while (size > 0)
-#endif
+   while (!dev->is_paused && len > 0)
    {
       size_t write_avail;
 
       slock_lock(dev->lock);
 
-      write_avail = fifo_write_avail(dev->buffer);
-      if (write_avail > size)
-         write_avail = size;
+      write_avail = FIFO_WRITE_AVAIL(dev->buffer);
+      if (write_avail > len)
+         write_avail = len;
 
       fifo_write(dev->buffer, buf, write_avail);
-      buf += write_avail;
-      written += write_avail;
-      size -= write_avail;
+      buf     += write_avail;
+      _len    += write_avail;
+      len     -= write_avail;
 
       if (dev->nonblock)
       {
@@ -373,8 +335,11 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t size)
 
 #if TARGET_OS_IOS
       if (write_avail == 0 && !scond_wait_timeout(
-               dev->cond, dev->lock, 3000000))
-         g_interrupted = true;
+               dev->cond, dev->lock, 300000))
+      {
+         slock_unlock(dev->lock);
+         break;
+      }
 #else
       if (write_avail == 0)
          scond_wait(dev->cond, dev->lock);
@@ -382,7 +347,7 @@ static ssize_t coreaudio_write(void *data, const void *buf_, size_t size)
       slock_unlock(dev->lock);
    }
 
-   return written;
+   return _len;
 }
 
 static void coreaudio_set_nonblock_state(void *data, bool state)
@@ -403,26 +368,28 @@ static bool coreaudio_alive(void *data)
 static bool coreaudio_stop(void *data)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
-   if (!dev)
-      return false;
-   dev->is_paused = (AudioOutputUnitStop(dev->dev) == noErr) ? true : false;
-   return dev->is_paused ? true : false;
+   if (dev)
+   {
+      dev->is_paused = (AudioOutputUnitStop(dev->dev) == noErr) ? true : false;
+      if (dev->is_paused)
+         return true;
+   }
+   return false;
 }
 
 static bool coreaudio_start(void *data, bool is_shutdown)
 {
    coreaudio_t *dev = (coreaudio_t*)data;
-   if (!dev)
-      return false;
-   dev->is_paused = (AudioOutputUnitStart(dev->dev) == noErr) ? false : true;
-   return dev->is_paused ? false : true;
+   if (dev)
+   {
+      dev->is_paused = (AudioOutputUnitStart(dev->dev) == noErr) ? false : true;
+      if (!dev->is_paused)
+         return true;
+   }
+   return false;
 }
 
-static bool coreaudio_use_float(void *data)
-{
-   (void)data;
-   return true;
-}
+static bool coreaudio_use_float(void *data) { return true; }
 
 static size_t coreaudio_write_avail(void *data)
 {
@@ -430,7 +397,7 @@ static size_t coreaudio_write_avail(void *data)
    coreaudio_t *dev = (coreaudio_t*)data;
 
    slock_lock(dev->lock);
-   avail = fifo_write_avail(dev->buffer);
+   avail = FIFO_WRITE_AVAIL(dev->buffer);
    slock_unlock(dev->lock);
 
    return avail;
@@ -442,16 +409,9 @@ static size_t coreaudio_buffer_size(void *data)
    return dev->buffer_size;
 }
 
-static void *coreaudio_device_list_new(void *data)
-{
-   /* TODO/FIXME */
-   return NULL;
-}
-
-static void coreaudio_device_list_free(void *data, void *array_list_data)
-{
-   /* TODO/FIXME */
-}
+/* TODO/FIXME - implement */
+static void *coreaudio_device_list_new(void *data) { return NULL; }
+static void coreaudio_device_list_free(void *data, void *array_list_data) { }
 
 audio_driver_t audio_coreaudio = {
    coreaudio_init,

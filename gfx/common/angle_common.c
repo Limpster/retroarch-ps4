@@ -15,8 +15,6 @@
 
 #include <stdlib.h>
 
-#include <retro_assert.h>
-
 #ifdef HAVE_CONFIG_H
 #include "../../config.h"
 #endif
@@ -31,14 +29,14 @@
 #include "../../frontend/frontend_driver.h"
 
  /* Normal DirectX 11 backend */
-const EGLint backendD3D11[] =
+static const EGLint backendD3D11[] =
 {
     EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
     EGL_NONE,
 };
 
 /* DirectX 11 Feature Level 9_3 backend, for Windows Mobile (UWP) */
-const EGLint backendD3D11_FL9_3[] =
+static const EGLint backendD3D11_FL9_3[] =
 {
     EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
     EGL_PLATFORM_ANGLE_MAX_VERSION_MAJOR_ANGLE, 9,
@@ -47,21 +45,21 @@ const EGLint backendD3D11_FL9_3[] =
 };
 
 /* Normal DirectX 9 backend */
-const EGLint backendD3D9[] =
+static const EGLint backendD3D9[] =
 {
     EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D9_ANGLE,
     EGL_NONE,
 };
 
 /* WARP software renderer */
-const EGLint backendWARP[] =
+static const EGLint backendWARP[] =
 {
     EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_D3D11_ANGLE,
     EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_DEVICE_TYPE_D3D_WARP_ANGLE,
     EGL_NONE,
 };
 
-const EGLint* backendList[] = {
+static const EGLint* backendList[] = {
    backendD3D11,
 #ifdef __WINRT__
    backendD3D11_FL9_3,
@@ -72,7 +70,7 @@ const EGLint* backendList[] = {
    NULL
 };
 
-const char* backendNamesList[] = {
+static const char* backendNamesList[] = {
    "D3D11 Backend",
 #ifdef __WINRT__
    "D3D11 FL9_3 Backend",
@@ -89,7 +87,7 @@ static bool angle_try_initialize(egl_ctx_data_t* egl,
    EGLint* major, EGLint* minor)
 {
    EGLDisplay dpy    = EGL_NO_DISPLAY;
-#if defined(HAVE_DYNAMIC) && defined(HAVE_DYNAMIC_EGL)
+#if defined(HAVE_DYLIB) && defined(HAVE_DYNAMIC_EGL)
    if (!egl_init_dll())
       return false;
 #endif
@@ -138,7 +136,7 @@ bool angle_init_context(egl_ctx_data_t *egl,
    if (!success)
       return false;
 
-   RARCH_LOG("[EGL]: EGL version: %d.%d\n", *major, *minor);
+   RARCH_LOG("[ANGLE] EGL version: %d.%d\n", *major, *minor);
 
    return egl_init_context_common(egl, count, attrib_ptr, cb, display_data);
 }

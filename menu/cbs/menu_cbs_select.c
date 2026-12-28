@@ -27,81 +27,85 @@
 
 #ifdef HAVE_NETWORKING
 #include "../../network/netplay/netplay.h"
-#include "../../network/netplay/netplay_discovery.h"
 #endif
 
 #ifndef BIND_ACTION_SELECT
 #define BIND_ACTION_SELECT(cbs, name) (cbs)->action_select = (name)
 #endif
 
-static int action_select_default(const char *path, const char *label, unsigned type,
+static int action_select_default(
+      const char *path, const char *label, unsigned type,
       size_t idx, size_t entry_idx)
 {
-   menu_entry_t entry;
    int ret                    = 0;
    enum menu_action action    = MENU_ACTION_NOOP;
    menu_file_list_cbs_t *cbs  = NULL;
-   file_list_t *selection_buf = menu_entries_get_selection_buf_ptr(0);
-
-   menu_entry_init(&entry);
-   /* Note: If menu_entry_action() is modified,
-    * will have to verify that these parameters
-    * remain unused... */
-   entry.rich_label_enabled = false;
-   entry.value_enabled      = false;
-   entry.sublabel_enabled   = false;
-   menu_entry_get(&entry, 0, idx, NULL, false);
+   struct menu_state *menu_st = menu_state_get_ptr();
+   menu_list_t *menu_list     = menu_st->entries.list;
+   file_list_t *selection_buf = menu_list ? MENU_LIST_GET_SELECTION(menu_list, 0) : NULL;
 
    if (selection_buf)
-      cbs                     = (menu_file_list_cbs_t*)
-         file_list_get_actiondata_at_offset(selection_buf, idx);
+      if (!(cbs = (menu_file_list_cbs_t*)
+         file_list_get_actiondata_at_offset(selection_buf, idx)))
+         return -1;
 
-   if (!cbs)
-      return -1;
-
-   if (cbs->setting)
+   if (cbs)
    {
-      switch (setting_get_type(cbs->setting))
+      if (cbs->setting)
       {
-         case ST_BOOL:
-         case ST_INT:
-         case ST_UINT:
-         case ST_SIZE:
-         case ST_FLOAT:
-         case ST_STRING_OPTIONS:
-            if (cbs->action_ok)
-               action     = MENU_ACTION_OK;
-            else
+         switch (cbs->setting->type)
+         {
+            case ST_BOOL:
+            case ST_INT:
+            case ST_UINT:
+            case ST_SIZE:
+            case ST_FLOAT:
+            case ST_STRING_OPTIONS:
+               if (cbs->action_ok)
+                  action     = MENU_ACTION_OK;
+               else
+                  action     = MENU_ACTION_RIGHT;
+               break;
+            case ST_PATH:
+            case ST_DIR:
+            case ST_ACTION:
+            case ST_STRING:
+            case ST_BIND:
+               action        = MENU_ACTION_OK;
+               break;
+            default:
+               break;
+         }
+      }
+
+      if (action == MENU_ACTION_NOOP)
+      {
+         if (cbs->action_ok)
+            action     = MENU_ACTION_OK;
+         else
+         {
+            if (cbs->action_start)
+               action = MENU_ACTION_START;
+            if (cbs->action_right)
                action = MENU_ACTION_RIGHT;
-            break;
-         case ST_PATH:
-         case ST_DIR:
-         case ST_ACTION:
-         case ST_STRING:
-         case ST_HEX:
-         case ST_BIND:
-            action = MENU_ACTION_OK;
-            break;
-         default:
-            break;
+         }
       }
    }
 
-   if (action == MENU_ACTION_NOOP)
-   {
-       if (cbs->action_ok)
-           action     = MENU_ACTION_OK;
-       else
-       {
-           if (cbs->action_start)
-               action = MENU_ACTION_START;
-           if (cbs->action_right)
-               action = MENU_ACTION_RIGHT;
-       }
-   }
-
    if (action != MENU_ACTION_NOOP)
-       ret = menu_entry_action(&entry, idx, action);
+   {
+      menu_entry_t entry;
+      MENU_ENTRY_INITIALIZE(entry);
+
+      entry.flags |= MENU_ENTRY_FLAG_PATH_ENABLED
+                   | MENU_ENTRY_FLAG_LABEL_ENABLED;
+      /* Note: If menu_entry_action() is modified,
+       * will have to verify that these parameters
+       * remain unused... */
+      menu_entry_get(&entry, 0, idx, NULL, false);
+
+      ret = menu_entry_action(&entry, idx, action);
+   }
 
    task_queue_check();
 
@@ -120,52 +124,19 @@ static int action_select_core_setting(const char *path, const char *label, unsig
    return action_ok_core_option_dropdown_list(path, label, type, idx, 0);
 }
 
-static int action_select_input_desc(const char *path, const char *label, unsigned type,
-      size_t idx, size_t entry_idx)
-{
-   return action_right_input_desc(type, label, true);
-}
-
-static int action_select_input_desc_kbd(const char *path,
-      const char *label, unsigned type,
-      size_t idx, size_t entry_idx)
-{
-   return action_right_input_desc_kbd(type, label, true);
-}
-
 static int menu_cbs_init_bind_select_compare_type(
       menu_file_list_cbs_t *cbs, unsigned type)
 {
-   if (type >= MENU_SETTINGS_INPUT_DESC_BEGIN
-         && type <= MENU_SETTINGS_INPUT_DESC_END)
+   switch (type)
    {
-      BIND_ACTION_SELECT(cbs, action_select_input_desc);
-   }
-   else if (type >= MENU_SETTINGS_INPUT_DESC_KBD_BEGIN
-         && type <= MENU_SETTINGS_INPUT_DESC_KBD_END)
-   {
-      BIND_ACTION_SELECT(cbs, action_select_input_desc_kbd);
-   }
-   else
-   {
-
-      switch (type)
-      {
-         case FILE_TYPE_USE_DIRECTORY:
-            BIND_ACTION_SELECT(cbs, action_select_path_use_directory);
-            break;
-         default:
-            return -1;
-      }
+      case FILE_TYPE_USE_DIRECTORY:
+         BIND_ACTION_SELECT(cbs, action_select_path_use_directory);
+         break;
+      default:
+         return -1;
    }
 
    return 0;
-}
-
-static int menu_cbs_init_bind_select_compare_label(menu_file_list_cbs_t *cbs,
-      const char *label)
-{
-   return -1;
 }
 
 int menu_cbs_init_bind_select(menu_file_list_cbs_t *cbs,
@@ -182,9 +153,6 @@ int menu_cbs_init_bind_select(menu_file_list_cbs_t *cbs,
       BIND_ACTION_SELECT(cbs, action_select_core_setting);
       return 0;
    }
-
-   if (menu_cbs_init_bind_select_compare_label(cbs, label) == 0)
-      return 0;
 
    if (menu_cbs_init_bind_select_compare_type(cbs, type) == 0)
       return 0;

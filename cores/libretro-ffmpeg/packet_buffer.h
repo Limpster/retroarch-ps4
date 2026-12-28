@@ -6,7 +6,13 @@
 #include <boolean.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <libavcodec/avcodec.h>
+#ifdef __cplusplus
+}
+#endif
 
 #include <retro_miscellaneous.h>
 
@@ -28,7 +34,7 @@ typedef struct packet_buffer packet_buffer_t;
  *
  * Returns: A packet buffer.
  */
-packet_buffer_t *packet_buffer_create();
+packet_buffer_t *packet_buffer_create(void);
 
 /**
  * packet_buffer_destroy:

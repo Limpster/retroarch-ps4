@@ -18,6 +18,7 @@
 
 #include <file/file_path.h>
 #include <streams/file_stream.h>
+#include <string/stdstring.h>
 #include <retro_miscellaneous.h>
 
 #ifdef WIIU
@@ -25,10 +26,6 @@
 #endif
 
 #include "../font_driver.h"
-#include "../../verbosity.h"
-#ifdef ORBIS
-#include "../../file_path_special.h"
-#endif
 
 #ifndef STB_TRUETYPE_IMPLEMENTATION
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -44,96 +41,32 @@
 #define STB_UNICODE_ATLAS_ROWS 16
 #define STB_UNICODE_ATLAS_COLS 16
 #define STB_UNICODE_ATLAS_SIZE (STB_UNICODE_ATLAS_ROWS * STB_UNICODE_ATLAS_COLS)
+/* Padding is required between each glyph in
+ * the atlas to prevent texture bleed when
+ * drawing with linear filtering enabled */
+#define STB_UNICODE_ATLAS_PADDING 1
 
 typedef struct stb_unicode_atlas_slot
 {
-   struct font_glyph glyph;
+   struct stb_unicode_atlas_slot* next;
+   struct font_glyph glyph;      /* unsigned alignment */
    unsigned charcode;
    unsigned last_used;
-   struct stb_unicode_atlas_slot* next;
-}stb_unicode_atlas_slot_t;
-
-/* A font that supplies the glyphs the primary font lacks */
-typedef struct
-{
-   uint8_t *font_data;
-   stbtt_fontinfo info;
-   float scale_factor;
-} stb_unicode_fallback_t;
+} stb_unicode_atlas_slot_t;
 
 typedef struct
 {
    uint8_t *font_data;
-   stbtt_fontinfo info;
-
+   struct font_atlas atlas;               /* ptr alignment */
+   stb_unicode_atlas_slot_t* uc_map[0x100];
+   stb_unicode_atlas_slot_t atlas_slots[STB_UNICODE_ATLAS_SIZE];
+   stbtt_fontinfo info;                   /* ptr alignment */
    int max_glyph_width;
    int max_glyph_height;
-   float scale_factor;
-   struct font_line_metrics line_metrics;
-
-   struct font_atlas atlas;
-   stb_unicode_atlas_slot_t atlas_slots[STB_UNICODE_ATLAS_SIZE];
-   stb_unicode_atlas_slot_t* uc_map[0x100];
    unsigned usage_counter;
-
-   float font_size;
-   /* Loaded on the first glyph the primary font lacks */
-   stb_unicode_fallback_t *fallback;
-   bool fallback_tried;
+   float scale_factor;
+   struct font_line_metrics line_metrics; /* float alignment */
 } stb_unicode_font_renderer_t;
-
-static float font_renderer_stb_unicode_scale(const stbtt_fontinfo *info,
-      float font_size)
-{
-   if (font_size < 0)
-      return stbtt_ScaleForMappingEmToPixels(info, -font_size);
-   return stbtt_ScaleForPixelHeight(info, font_size);
-}
-
-static void font_renderer_stb_unicode_free_fallback(
-      stb_unicode_fallback_t *fallback)
-{
-   if (!fallback)
-      return;
-   free(fallback->font_data);
-   free(fallback);
-}
-
-/* The menu's fonts only cover Latin; take everything else (playlist
- * labels in Chinese, for instance) from the CJK font in assets/pkg. */
-static stb_unicode_fallback_t *font_renderer_stb_unicode_load_fallback(
-      float font_size)
-{
-#ifdef ORBIS
-   char dir[PATH_MAX_LENGTH];
-   char path[PATH_MAX_LENGTH];
-   stb_unicode_fallback_t *fallback = NULL;
-
-   dir[0]  = '\0';
-   path[0] = '\0';
-   fill_pathname_application_special(dir, sizeof(dir),
-         APPLICATION_SPECIAL_DIRECTORY_ASSETS_PKG);
-   fill_pathname_join(path, dir, "chinese-fallback-font.ttf", sizeof(path));
-
-   if (!path_is_valid(path))
-      return NULL;
-   if (!(fallback = (stb_unicode_fallback_t*)calloc(1, sizeof(*fallback))))
-      return NULL;
-   if (!filestream_read_file(path, (void**)&fallback->font_data, NULL) ||
-       !stbtt_InitFont(&fallback->info, fallback->font_data,
-            stbtt_GetFontOffsetForIndex(fallback->font_data, 0)))
-   {
-      RARCH_WARN("[stb_unicode] Cannot load fallback font %s\n", path);
-      font_renderer_stb_unicode_free_fallback(fallback);
-      return NULL;
-   }
-   fallback->scale_factor = font_renderer_stb_unicode_scale(
-         &fallback->info, font_size);
-   return fallback;
-#else
-   return NULL;
-#endif
-}
 
 static struct font_atlas *font_renderer_stb_unicode_get_atlas(void *data)
 {
@@ -147,7 +80,6 @@ static void font_renderer_stb_unicode_free(void *data)
 
    free(self->atlas.buffer);
    free(self->font_data);
-   font_renderer_stb_unicode_free_fallback(self->fallback);
    free(self);
 }
 
@@ -157,18 +89,18 @@ static stb_unicode_atlas_slot_t* font_renderer_stb_unicode_get_slot(stb_unicode_
    unsigned oldest = 0;
 
    for (i = 1; i < STB_UNICODE_ATLAS_SIZE; i++)
-      if((handle->usage_counter - handle->atlas_slots[i].last_used) >
+      if ((handle->usage_counter - handle->atlas_slots[i].last_used) >
          (handle->usage_counter - handle->atlas_slots[oldest].last_used))
          oldest = i;
 
    /* remove from map */
    map_id = handle->atlas_slots[oldest].charcode & 0xFF;
-   if(handle->uc_map[map_id] == &handle->atlas_slots[oldest])
+   if (handle->uc_map[map_id] == &handle->atlas_slots[oldest])
       handle->uc_map[map_id] = handle->atlas_slots[oldest].next;
    else if (handle->uc_map[map_id])
    {
       stb_unicode_atlas_slot_t* ptr = handle->uc_map[map_id];
-      while(ptr->next && ptr->next != &handle->atlas_slots[oldest])
+      while (ptr->next && ptr->next != &handle->atlas_slots[oldest])
          ptr = ptr->next;
       ptr->next = handle->atlas_slots[oldest].next;
    }
@@ -188,20 +120,18 @@ static const struct font_glyph *font_renderer_stb_unicode_get_glyph(
    uint8_t *dst                         = NULL;
    stb_unicode_atlas_slot_t* atlas_slot = NULL;
    stb_unicode_font_renderer_t *self    = (stb_unicode_font_renderer_t*)data;
-   const stbtt_fontinfo *info           = NULL;
-   float scale_factor                   = 0.0f;
    float glyph_advance_x                = 0.0f;
    float glyph_draw_offset_y            = 0.0f;
 
-   if(!self)
+   if (!self)
       return NULL;
 
    map_id                               = charcode & 0xFF;
    atlas_slot                           = self->uc_map[map_id];
 
-   while(atlas_slot)
+   while (atlas_slot)
    {
-      if(atlas_slot->charcode == charcode)
+      if (atlas_slot->charcode == charcode)
       {
          atlas_slot->last_used = self->usage_counter++;
          return &atlas_slot->glyph;
@@ -214,40 +144,16 @@ static const struct font_glyph *font_renderer_stb_unicode_get_glyph(
    atlas_slot->next       = self->uc_map[map_id];
    self->uc_map[map_id]   = atlas_slot;
 
-   info                   = &self->info;
-   scale_factor           = self->scale_factor;
-   glyph_index            = stbtt_FindGlyphIndex(info, charcode);
-
-   if (!glyph_index && charcode >= 0x80)
-   {
-      if (!self->fallback_tried)
-      {
-         self->fallback_tried = true;
-         self->fallback       = font_renderer_stb_unicode_load_fallback(
-               self->font_size);
-      }
-      if (self->fallback)
-      {
-         int fallback_index = stbtt_FindGlyphIndex(
-               &self->fallback->info, charcode);
-         if (fallback_index)
-         {
-            info         = &self->fallback->info;
-            scale_factor = self->fallback->scale_factor;
-            glyph_index  = fallback_index;
-         }
-      }
-   }
+   glyph_index            = stbtt_FindGlyphIndex(&self->info, charcode);
 
    dst = (uint8_t*)self->atlas.buffer + atlas_slot->glyph.atlas_offset_x
          + atlas_slot->glyph.atlas_offset_y * self->atlas.width;
 
-   stbtt_GetGlyphHMetrics(info, glyph_index, &advance_width, &left_side_bearing);
-   if (stbtt_GetGlyphBox(info, glyph_index, &x0, NULL, NULL, &y1))
-   {
-      stbtt_MakeGlyphBitmap(info, dst, self->max_glyph_width, self->max_glyph_height,
-            self->atlas.width, scale_factor, scale_factor, glyph_index);
-   }
+   stbtt_GetGlyphHMetrics(&self->info, glyph_index, &advance_width, &left_side_bearing);
+
+   if (stbtt_GetGlyphBox(&self->info, glyph_index, &x0, NULL, NULL, &y1))
+      stbtt_MakeGlyphBitmap(&self->info, dst, self->max_glyph_width, self->max_glyph_height,
+            self->atlas.width, self->scale_factor, self->scale_factor, glyph_index);
    else
    {
       /* This means the glyph is empty. In this case, stbtt_MakeGlyphBitmap()
@@ -261,24 +167,29 @@ static const struct font_glyph *font_renderer_stb_unicode_get_glyph(
 
    atlas_slot->glyph.width          = self->max_glyph_width;
    atlas_slot->glyph.height         = self->max_glyph_height;
+
    /* advance_x must always be rounded to the
     * *nearest* integer */
-   glyph_advance_x = (float)advance_width * scale_factor;
-   atlas_slot->glyph.advance_x      = (int)((glyph_advance_x > 0.0f) ?
-         (glyph_advance_x + 0.5f) : (glyph_advance_x - 0.5f));
+   glyph_advance_x                  = (float)advance_width * self->scale_factor;
+   atlas_slot->glyph.advance_x      = (int)((glyph_advance_x > 0.0f)
+         ? (glyph_advance_x + 0.5f) 
+         : (glyph_advance_x - 0.5f));
    /* advance_y is always zero */
    atlas_slot->glyph.advance_y      = 0;
+
    /* draw_offset_x must always be rounded *down*
     * to the nearest integer */
-   atlas_slot->glyph.draw_offset_x  = (int)((float)x0 * scale_factor);
+   atlas_slot->glyph.draw_offset_x  = (int)((float)x0 * self->scale_factor);
+
    /* draw_offset_y must always be rounded *up*
     * to the nearest integer */
-   glyph_draw_offset_y = (float)(-y1) * scale_factor;
-   atlas_slot->glyph.draw_offset_y  = (int)((glyph_draw_offset_y < 0.0f) ?
-         floor((double)glyph_draw_offset_y) : ceil((double)glyph_draw_offset_y));
+   glyph_draw_offset_y              = (float)(-y1) * self->scale_factor;
+   atlas_slot->glyph.draw_offset_y  = (int)((glyph_draw_offset_y < 0.0f)
+         ? floor((double)glyph_draw_offset_y) 
+         : ceil((double)glyph_draw_offset_y));
 
-   self->atlas.dirty = true;
-   atlas_slot->last_used = self->usage_counter++;
+   self->atlas.dirty                = true;
+   atlas_slot->last_used            = self->usage_counter++;
    return &atlas_slot->glyph;
 }
 
@@ -287,15 +198,16 @@ static bool font_renderer_stb_unicode_create_atlas(
 {
    unsigned i, x, y;
    stb_unicode_atlas_slot_t* slot = NULL;
+   int max_glyph_size             = (font_size < 0) ? -font_size : font_size;
 
-   self->max_glyph_width  = font_size < 0 ? -font_size : font_size;
-   self->max_glyph_height = font_size < 0 ? -font_size : font_size;
+   self->max_glyph_width          = max_glyph_size;
+   self->max_glyph_height         = max_glyph_size;
 
-   self->atlas.width      = self->max_glyph_width  * STB_UNICODE_ATLAS_COLS;
-   self->atlas.height     = self->max_glyph_height * STB_UNICODE_ATLAS_ROWS;
+   self->atlas.width              = (self->max_glyph_width  + STB_UNICODE_ATLAS_PADDING) * STB_UNICODE_ATLAS_COLS;
+   self->atlas.height             = (self->max_glyph_height + STB_UNICODE_ATLAS_PADDING) * STB_UNICODE_ATLAS_ROWS;
 
-   self->atlas.buffer     = (uint8_t*)
-      calloc(self->atlas.width * self->atlas.height, sizeof(uint8_t));
+   self->atlas.buffer             = (uint8_t*)calloc(
+      self->atlas.width * self->atlas.height, sizeof(uint8_t));
 
    if (!self->atlas.buffer)
       return false;
@@ -306,8 +218,8 @@ static bool font_renderer_stb_unicode_create_atlas(
    {
       for (x = 0; x < STB_UNICODE_ATLAS_COLS; x++)
       {
-         slot->glyph.atlas_offset_x = x * self->max_glyph_width;
-         slot->glyph.atlas_offset_y = y * self->max_glyph_height;
+         slot->glyph.atlas_offset_x = x * (self->max_glyph_width  + STB_UNICODE_ATLAS_PADDING);
+         slot->glyph.atlas_offset_y = y * (self->max_glyph_height + STB_UNICODE_ATLAS_PADDING);
          slot++;
       }
    }
@@ -317,7 +229,7 @@ static bool font_renderer_stb_unicode_create_atlas(
 
    for (i = 0; i < 256; i++)
    {
-      if(isalnum(i))
+      if (ISALNUM(i))
          font_renderer_stb_unicode_get_glyph(self, i);
    }
 
@@ -337,7 +249,7 @@ static void *font_renderer_stb_unicode_init(const char *font_path, float font_si
    font_size = STBTT_POINT_SIZE(font_size);
 
 #ifdef WIIU
-   if(!*font_path)
+   if (!*font_path)
    {
       uint32_t size = 0;
       if (!OSGetSharedData(SHARED_FONT_DEFAULT, 0, (void**)&self->font_data, &size))
@@ -354,8 +266,10 @@ static void *font_renderer_stb_unicode_init(const char *font_path, float font_si
 
    stbtt_GetFontVMetrics(&self->info, &ascent, &descent, &line_gap);
 
-   self->font_size    = font_size;
-   self->scale_factor = font_renderer_stb_unicode_scale(&self->info, font_size);
+   if (font_size < 0)
+      self->scale_factor = stbtt_ScaleForMappingEmToPixels(&self->info, -font_size);
+   else
+      self->scale_factor = stbtt_ScaleForPixelHeight(&self->info, font_size);
 
    /* Ascender, descender and line_gap values always
     * end up ~0.5 pixels too small when scaled...
@@ -432,14 +346,11 @@ static const char *font_renderer_stb_unicode_get_default_font(void)
 #endif
 }
 
-static bool font_renderer_stb_unicode_get_line_metrics(
+static void font_renderer_stb_unicode_get_line_metrics(
       void* data, struct font_line_metrics **metrics)
 {
    stb_unicode_font_renderer_t *handle = (stb_unicode_font_renderer_t*)data;
-   if (!handle)
-      return false;
    *metrics = &handle->line_metrics;
-   return true;
 }
 
 font_renderer_driver_t stb_unicode_font_renderer = {
@@ -448,6 +359,6 @@ font_renderer_driver_t stb_unicode_font_renderer = {
    font_renderer_stb_unicode_get_glyph,
    font_renderer_stb_unicode_free,
    font_renderer_stb_unicode_get_default_font,
-   "stb-unicode",
+   "font_renderer_stb_unicode",
    font_renderer_stb_unicode_get_line_metrics
 };

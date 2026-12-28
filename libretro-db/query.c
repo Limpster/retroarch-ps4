@@ -33,6 +33,7 @@
 #include <compat/fnmatch.h>
 #include <compat/strl.h>
 #include <string/stdstring.h>
+#include <retro_miscellaneous.h>
 
 #include "libretrodb.h"
 #include "query.h"
@@ -50,7 +51,7 @@ struct buffer
 
 enum argument_type
 {
-   AT_FUNCTION,
+   AT_FUNCTION = 0,
    AT_VALUE
 };
 
@@ -58,31 +59,29 @@ struct argument;
 
 typedef struct rmsgpack_dom_value (*rarch_query_func)(
       struct rmsgpack_dom_value input,
-      unsigned argc,
-      const struct argument *argv
-      );
+      unsigned argc, const struct argument *argv);
 
 struct invocation
 {
+   struct argument *argv;
    rarch_query_func func;
    unsigned argc;
-   struct argument *argv;
 };
 
 struct argument
 {
-   enum argument_type type;
    union
    {
       struct rmsgpack_dom_value value;
       struct invocation invocation;
    } a;
+   enum argument_type type;
 };
 
 struct query
 {
+   struct invocation root; /* ptr alignment */
    unsigned ref_count;
-   struct invocation root;
 };
 
 struct registered_func
@@ -91,34 +90,25 @@ struct registered_func
    rarch_query_func func;
 };
 
-static char tmp_error_buff [MAX_ERROR_LEN] = {0};
+struct rmsgpack_dom_value intermediate_res;
 
 /* Forward declarations */
-static struct buffer query_parse_method_call(struct buffer buff,
-      struct invocation *invocation, const char **error);
-static struct buffer query_parse_table(struct buffer buff,
-      struct invocation *invocation, const char **error);
+static struct buffer query_parse_method_call(char *s, size_t len,
+      struct buffer buff, struct invocation *invocation, const char **err);
+static struct buffer query_parse_table(char *s, size_t len, struct buffer buff,
+      struct invocation *invocation, const char **err);
 
 /* Errors */
-static void query_raise_too_many_arguments(const char **error)
-{
-   strlcpy(tmp_error_buff,
-         "Too many arguments in function call.", sizeof(tmp_error_buff));
-   *error = tmp_error_buff;
-}
-
 static struct rmsgpack_dom_value query_func_is_true(
       struct rmsgpack_dom_value input,
       unsigned argc, const struct argument *argv)
 {
    struct rmsgpack_dom_value res;
 
-   res.type      = RDT_BOOL;
-   res.val.bool_ = 0;
+   res.type         = RDT_BOOL;
+   res.val.bool_    = 0;
 
-   if (argc > 0 || input.type != RDT_BOOL)
-      res.val.bool_ = 0;
-   else
+   if (!(argc > 0 || input.type != RDT_BOOL))
       res.val.bool_ = input.val.bool_;
 
    return res;
@@ -128,26 +118,24 @@ static struct rmsgpack_dom_value func_equals(
       struct rmsgpack_dom_value input,
       unsigned argc, const struct argument * argv)
 {
-   struct argument arg;
    struct rmsgpack_dom_value res;
 
-   res.type      = RDT_BOOL;
-   res.val.bool_ = 0;
+   res.type                       = RDT_BOOL;
+   res.val.bool_                  = 0;
 
    if (argc == 1)
    {
-      arg = argv[0];
+      struct argument arg         = argv[0];
 
-      if (arg.type != AT_VALUE)
-         res.val.bool_ = 0;
-      else
+      if (arg.type == AT_VALUE)
       {
-         if (input.type == RDT_UINT && arg.a.value.type == RDT_INT)
+         if (     input.type       == RDT_UINT
+               && arg.a.value.type == RDT_INT)
          {
-            arg.a.value.type = RDT_UINT;
+            arg.a.value.type      = RDT_UINT;
             arg.a.value.val.uint_ = arg.a.value.val.int_;
          }
-         res.val.bool_ = (rmsgpack_dom_value_cmp(&input, &arg.a.value) == 0);
+         res.val.bool_            = (rmsgpack_dom_value_cmp(&input, &arg.a.value) == 0);
       }
    }
 
@@ -158,7 +146,7 @@ static struct rmsgpack_dom_value query_func_operator_or(
       struct rmsgpack_dom_value input,
       unsigned argc, const struct argument * argv)
 {
-   unsigned i;
+   size_t i;
    struct rmsgpack_dom_value res;
 
    res.type      = RDT_BOOL;
@@ -169,16 +157,14 @@ static struct rmsgpack_dom_value query_func_operator_or(
       if (argv[i].type == AT_VALUE)
          res = func_equals(input, 1, &argv[i]);
       else
-      {
          res = query_func_is_true(
-               argv[i].a.invocation.func(input,
+                  argv[i].a.invocation.func(input,
                   argv[i].a.invocation.argc,
                   argv[i].a.invocation.argv
                   ), 0, NULL);
-      }
 
       if (res.val.bool_)
-         return res;
+         break;
    }
 
    return res;
@@ -188,7 +174,7 @@ static struct rmsgpack_dom_value query_func_operator_and(
       struct rmsgpack_dom_value input,
       unsigned argc, const struct argument * argv)
 {
-   unsigned i;
+   size_t i;
    struct rmsgpack_dom_value res;
 
    res.type      = RDT_BOOL;
@@ -199,17 +185,15 @@ static struct rmsgpack_dom_value query_func_operator_and(
       if (argv[i].type == AT_VALUE)
          res = func_equals(input, 1, &argv[i]);
       else
-      {
          res = query_func_is_true(
                argv[i].a.invocation.func(input,
                   argv[i].a.invocation.argc,
                   argv[i].a.invocation.argv
                   ),
                0, NULL);
-      }
 
       if (!res.val.bool_)
-         return res;
+         break;
    }
    return res;
 }
@@ -219,18 +203,17 @@ static struct rmsgpack_dom_value query_func_between(
       unsigned argc, const struct argument * argv)
 {
    struct rmsgpack_dom_value res;
-   unsigned i                     = 0;
 
-   res.type      = RDT_BOOL;
-   res.val.bool_ = 0;
-
-   (void)i;
+   res.type                       = RDT_BOOL;
+   res.val.bool_                  = 0;
 
    if (argc != 2)
       return res;
-   if (argv[0].type != AT_VALUE || argv[1].type != AT_VALUE)
+   if (     argv[0].type != AT_VALUE
+         || argv[1].type != AT_VALUE)
       return res;
-   if (argv[0].a.value.type != RDT_INT || argv[1].a.value.type != RDT_INT)
+   if (     argv[0].a.value.type != RDT_INT
+         || argv[1].a.value.type != RDT_INT)
       return res;
 
    switch (input.type)
@@ -246,7 +229,7 @@ static struct rmsgpack_dom_value query_func_between(
                && (input.val.int_ <= argv[1].a.value.val.int_));
          break;
       default:
-         return res;
+         break;
    }
 
    return res;
@@ -257,24 +240,90 @@ static struct rmsgpack_dom_value query_func_glob(
       unsigned argc, const struct argument * argv)
 {
    struct rmsgpack_dom_value res;
-   unsigned i = 0;
-
    res.type      = RDT_BOOL;
    res.val.bool_ = 0;
-
-   (void)i;
 
    if (argc != 1)
       return res;
    if (argv[0].type != AT_VALUE || argv[0].a.value.type != RDT_STRING)
       return res;
-   if (input.type != RDT_STRING)
-      return res;
-   res.val.bool_ = rl_fnmatch(
-         argv[0].a.value.val.string.buff,
-         input.val.string.buff,
-         0
-         ) == 0;
+   if (input.type == RDT_STRING)
+      res.val.bool_ = rl_fnmatch(
+            argv[0].a.value.val.string.buff,
+            input.val.string.buff,
+            0
+            ) == 0;
+   return res;
+}
+
+/* Min and max functions will return all entries smaller/larger than previous *
+ * - in practice, last entry will contain the actual min/max value.           *
+ * Empty result means there is no such field. */
+static struct rmsgpack_dom_value query_func_min(
+      struct rmsgpack_dom_value input,
+      unsigned argc, const struct argument * argv)
+{
+   struct rmsgpack_dom_value res;
+
+   res.type                       = RDT_BOOL;
+   res.val.bool_                  = 0;
+
+   switch (input.type)
+   {
+      case RDT_INT:
+         res.val.bool_ = (
+               (input.val.int_ == 0)
+               || (input.val.int_ < intermediate_res.val.int_)
+               || (intermediate_res.val.int_ == 0));
+         if (res.val.bool_ || intermediate_res.val.int_ == 0)
+            memcpy(&intermediate_res, &input, sizeof(intermediate_res));
+         break;
+      case RDT_UINT:
+         res.val.bool_ = (
+               (input.val.uint_ == 0)
+               || (input.val.uint_ < intermediate_res.val.uint_)
+               || (intermediate_res.val.uint_ == 0));
+         if (res.val.bool_ || intermediate_res.val.uint_ == 0)
+            memcpy(&intermediate_res, &input, sizeof(intermediate_res));
+         break;
+      default:
+         break;
+   }
+
+   return res;
+}
+
+static struct rmsgpack_dom_value query_func_max(
+      struct rmsgpack_dom_value input,
+      unsigned argc, const struct argument * argv)
+{
+   struct rmsgpack_dom_value res;
+
+   res.type                       = RDT_BOOL;
+   res.val.bool_                  = 0;
+
+   switch (input.type)
+   {
+      case RDT_INT:
+         res.val.bool_ = (
+               (input.val.int_ == 0)
+               || (input.val.int_ > intermediate_res.val.int_)
+               || (intermediate_res.val.int_ == 0));
+         if (res.val.bool_ || intermediate_res.val.int_ == 0)
+            memcpy(&intermediate_res, &input, sizeof(intermediate_res));
+         break;
+      case RDT_UINT:
+         res.val.bool_ = (
+               (input.val.uint_ == 0)
+               || (input.val.uint_ > intermediate_res.val.uint_)
+               || (intermediate_res.val.uint_ == 0));
+         if (res.val.bool_ || intermediate_res.val.uint_ == 0)
+            memcpy(&intermediate_res, &input, sizeof(intermediate_res));
+         break;
+      default:
+         break;
+   }
+
    return res;
 }
 
@@ -284,79 +333,29 @@ struct registered_func registered_functions[100] = {
    {"and",     query_func_operator_and},
    {"between", query_func_between},
    {"glob",    query_func_glob},
+   {"min",     query_func_min},
+   {"max",     query_func_max},
    {NULL, NULL}
 };
 
-static void query_raise_expected_number(ssize_t where, const char **error)
+static void query_raise_unknown_function(
+      char *s, size_t _len,
+      ssize_t where, const char *name,
+      ssize_t len, const char **err)
 {
-   snprintf(tmp_error_buff, MAX_ERROR_LEN,
-         "%" PRIu64 "::Expected number",
-         (uint64_t)where);
-   *error = tmp_error_buff;
-}
-
-static void query_raise_expected_string(ssize_t where, const char ** error)
-{
-   snprintf(tmp_error_buff, MAX_ERROR_LEN,
-         "%" PRIu64 "::Expected string",
-         (uint64_t)where);
-   *error = tmp_error_buff;
-}
-
-static void query_raise_unexpected_eof(ssize_t where, const char ** error)
-{
-   snprintf(tmp_error_buff, MAX_ERROR_LEN,
-         "%" PRIu64 "::Unexpected EOF",
-         (uint64_t)where
-         );
-   *error = tmp_error_buff;
-}
-
-static void query_raise_enomem(const char **error)
-{
-   strlcpy(tmp_error_buff, "Out of memory", sizeof(tmp_error_buff));
-   *error = tmp_error_buff;
-}
-
-static void query_raise_unknown_function(ssize_t where, const char *name,
-      ssize_t len, const char **error)
-{
-   int n = snprintf(tmp_error_buff, MAX_ERROR_LEN,
+   int __len = snprintf(s, _len,
          "%" PRIu64 "::Unknown function '",
          (uint64_t)where
          );
-
-   if (len < (MAX_ERROR_LEN - n - 3))
-      strncpy(tmp_error_buff + n, name, len);
-
-   strlcpy(tmp_error_buff + n + len, "'", sizeof(tmp_error_buff));
-   *error = tmp_error_buff;
-}
-
-static void query_raise_expected_eof(
-      ssize_t where, char found, const char **error)
-{
-   snprintf(tmp_error_buff, MAX_ERROR_LEN,
-         "%" PRIu64 "::Expected EOF found '%c'",
-         (uint64_t)where,
-         found
-         );
-   *error = tmp_error_buff;
-}
-
-static void query_raise_unexpected_char(
-      ssize_t where, char expected, char found,
-      const char **error)
-{
-   snprintf(tmp_error_buff, MAX_ERROR_LEN,
-         "%" PRIu64 "::Expected '%c' found '%c'",
-         (uint64_t)where, expected, found);
-   *error = tmp_error_buff;
+   if (len < ((ssize_t)_len - __len - 3))
+      strncpy(s + __len, name, len);
+   strcpy(s + __len + len, "'");
+   *err = s;
 }
 
 static void query_argument_free(struct argument *arg)
 {
-   unsigned i;
+   size_t i;
 
    if (arg->type != AT_FUNCTION)
    {
@@ -370,22 +369,25 @@ static void query_argument_free(struct argument *arg)
    free((void*)arg->a.invocation.argv);
 }
 
-static struct buffer query_parse_integer(struct buffer buff,
-      struct rmsgpack_dom_value *value, const char **error)
+static struct buffer query_parse_integer(
+      char *s, size_t len,
+      struct buffer buff,
+      struct rmsgpack_dom_value *value,
+      const char **err)
 {
-   bool test   = false;
-
    value->type = RDT_INT;
-
-   test        = (sscanf(buff.data + buff.offset,
-                         STRING_REP_INT64,
-                         (int64_t*)&value->val.int_) == 0);
-
-   if (test)
-      query_raise_expected_number(buff.offset, error);
+   if (sscanf(buff.data + buff.offset,
+            STRING_REP_INT64,
+            (int64_t*)&value->val.int_) == 0)
+   {
+      snprintf(s, len,
+            "%" PRIu64 "::Expected number",
+            (uint64_t)buff.offset);
+      *err = s;
+   }
    else
    {
-      while (isdigit((int)buff.data[buff.offset]))
+      while (ISDIGIT((int)buff.data[buff.offset]))
          buff.offset++;
    }
 
@@ -395,42 +397,47 @@ static struct buffer query_parse_integer(struct buffer buff,
 static struct buffer query_chomp(struct buffer buff)
 {
    for (; (unsigned)buff.offset < buff.len
-         && isspace((int)buff.data[buff.offset]); buff.offset++);
+         && ISSPACE((int)buff.data[buff.offset]); buff.offset++);
    return buff;
 }
 
-static struct buffer query_expect_eof(struct buffer buff, const char ** error)
+static struct buffer query_expect_eof(char *s, size_t len,
+      struct buffer buff, const char ** err)
 {
    buff = query_chomp(buff);
    if ((unsigned)buff.offset < buff.len)
-      query_raise_expected_eof(buff.offset, buff.data[buff.offset], error);
+   {
+      snprintf(s, len,
+            "%" PRIu64 "::Expected EOF found '%c'",
+            (uint64_t)buff.offset,
+            buff.data[buff.offset]
+            );
+      *err = s;
+   }
    return buff;
 }
 
-static int query_peek(struct buffer buff, const char * data)
+static int query_peek(struct buffer buff, const char * data,
+      size_t len)
 {
-   size_t remain    = buff.len - buff.offset;
-   size_t size_data = strlen(data);
-
-   if (remain < size_data)
+   size_t remain = buff.len - buff.offset;
+   if (remain < len)
       return 0;
-
-   return (strncmp(buff.data + buff.offset,
-            data, size_data) == 0);
-}
-
-static int query_is_eot(struct buffer buff)
-{
-   return ((unsigned)buff.offset >= buff.len);
+   return (strncmp(buff.data + buff.offset, data, len) == 0);
 }
 
 static struct buffer query_get_char(
+      char *s, size_t len,
       struct buffer buff, char * c,
-      const char ** error)
+      const char ** err)
 {
-   if (query_is_eot(buff))
+   if ((unsigned)buff.offset >= buff.len)
    {
-      query_raise_unexpected_eof(buff.offset, error);
+      snprintf(s, len,
+            "%" PRIu64 "::Unexpected EOF",
+            (uint64_t)buff.offset
+            );
+      *err = s;
       return buff;
    }
 
@@ -439,60 +446,69 @@ static struct buffer query_get_char(
    return buff;
 }
 
-static struct buffer query_parse_string(struct buffer buff,
-      struct rmsgpack_dom_value *value, const char **error)
+static struct buffer query_parse_string(
+      char *s, size_t len,
+      struct buffer buff,
+      struct rmsgpack_dom_value *value, const char **err)
 {
    const char * str_start = NULL;
    char terminator        = '\0';
    char c                 = '\0';
    int  is_binstr         = 0;
+   buff                   = query_get_char(s, len,buff, &terminator, err);
 
-   (void)c;
-
-   buff = query_get_char(buff, &terminator, error);
-
-   if (*error)
+   if (*err)
       return buff;
 
    if (terminator == 'b')
    {
-      is_binstr = 1;
-      buff = query_get_char(buff, &terminator, error);
+      is_binstr           = 1;
+      buff                = query_get_char(s, len, buff, &terminator, err);
    }
 
    if (terminator != '"' && terminator != '\'')
    {
       buff.offset--;
-      query_raise_expected_string(buff.offset, error);
+      snprintf(s, len,
+            "%" PRIu64 "::Expected string",
+            (uint64_t)buff.offset);
+      *err = s;
    }
 
    str_start = buff.data + buff.offset;
-   buff      = query_get_char(buff, &c, error);
+   buff      = query_get_char(s, len, buff, &c, err);
 
-   while (!*error)
+   while (!*err)
    {
       if (c == terminator)
          break;
-      buff = query_get_char(buff, &c, error);
+      buff = query_get_char(s, len, buff, &c, err);
    }
 
-   if (!*error)
+   if (!*err)
    {
       size_t count;
       value->type            = is_binstr ? RDT_BINARY : RDT_STRING;
       value->val.string.len  = (uint32_t)((buff.data + buff.offset) - str_start - 1);
 
-      count                  = is_binstr ? (value->val.string.len + 1) / 2
-         : (value->val.string.len + 1);
+      count                  = value->val.string.len + 1;
+      if (is_binstr)
+	      count         /= 2;
       value->val.string.buff = (char*)calloc(count, sizeof(char));
 
       if (!value->val.string.buff)
-         query_raise_enomem(error);
+      {
+         s[0] = 'O';
+         s[1] = 'O';
+         s[2] = 'M';
+         s[3] = '\0';
+         *err = s;
+      }
       else if (is_binstr)
       {
-         unsigned i;
+         size_t i;
+         int j           = 0;
          const char *tok = str_start;
-         unsigned      j = 0;
 
          for (i = 0; i < value->val.string.len; i += 2)
          {
@@ -521,216 +537,154 @@ static struct buffer query_parse_string(struct buffer buff,
    return buff;
 }
 
-static struct buffer query_parse_value(struct buffer buff,
-      struct rmsgpack_dom_value *value, const char **error)
+static struct buffer query_parse_value(char *s, size_t len,
+      struct buffer buff, struct rmsgpack_dom_value *value,
+      const char **err)
 {
-   buff = query_chomp(buff);
+   buff                 = query_chomp(buff);
 
-   if (query_peek(buff, "nil"))
+   if (query_peek(buff, "nil", STRLEN_CONST("nil")))
    {
-      buff.offset += STRLEN_CONST("nil");
-      value->type  = RDT_NULL;
+      buff.offset      += STRLEN_CONST("nil");
+      value->type       = RDT_NULL;
    }
-   else if (query_peek(buff, "true"))
+   else if (query_peek(buff, "true", STRLEN_CONST("true")))
    {
       buff.offset      += STRLEN_CONST("true");
       value->type       = RDT_BOOL;
       value->val.bool_  = 1;
    }
-   else if (query_peek(buff, "false"))
+   else if (query_peek(buff, "false", STRLEN_CONST("false")))
    {
       buff.offset       += STRLEN_CONST("false");
       value->type        = RDT_BOOL;
       value->val.bool_   = 0;
    }
-   else if (query_peek(buff, "b") || query_peek(buff, "\"") || query_peek(buff, "'"))
-      buff = query_parse_string(buff, value, error);
-   else if (isdigit((int)buff.data[buff.offset]))
-      buff = query_parse_integer(buff, value, error);
+   else if (
+            query_peek(buff, "b",  STRLEN_CONST("b"))
+         || query_peek(buff, "\"", STRLEN_CONST("\""))
+         || query_peek(buff, "'",  STRLEN_CONST("'")))
+      buff = query_parse_string(s, len, buff, value, err);
+   else if (ISDIGIT((int)buff.data[buff.offset]))
+      buff = query_parse_integer(s, len, buff, value, err);
    return buff;
 }
 
-static void query_peek_char(struct buffer buff, char *c,
-      const char **error)
+static void query_peek_char(char *s, size_t len,
+      struct buffer buff, char *c, const char **err)
 {
-   if (query_is_eot(buff))
+   if ((unsigned)buff.offset >= buff.len)
    {
-      query_raise_unexpected_eof(buff.offset, error);
+      snprintf(s, len,
+            "%" PRIu64 "::Unexpected EOF",
+            (uint64_t)buff.offset
+            );
+      *err = s;
       return;
    }
 
    *c = buff.data[buff.offset];
 }
 
-static struct buffer query_get_ident(struct buffer buff,
-      const char **ident,
-      size_t *len, const char **error)
+static struct buffer query_get_ident(char *s, size_t _len,
+      struct buffer buff, const char **ident,
+      size_t *len, const char **err)
 {
    char c = '\0';
 
-   if (query_is_eot(buff))
+   if ((unsigned)buff.offset >= buff.len)
    {
-      query_raise_unexpected_eof(buff.offset, error);
+      snprintf(s, _len,
+            "%" PRIu64 "::Unexpected EOF",
+            (uint64_t)buff.offset
+            );
+      *err = s;
       return buff;
    }
 
    *ident = buff.data + buff.offset;
    *len   = 0;
-   query_peek_char(buff, &c, error);
+   query_peek_char(s, _len, buff, &c, err);
 
-   if (*error)
-      goto clean;
-   if (!isalpha((int)c))
+   if (*err || !ISALPHA((int)c))
       return buff;
 
    buff.offset++;
    *len = *len + 1;
-   query_peek_char(buff, &c, error);
+   query_peek_char(s, _len, buff, &c, err);
 
-   while (!*error)
+   while (!*err)
    {
-      if (!(isalpha((int)c) || isdigit((int)c) || c == '_'))
+      if (!(ISALNUM((int)c) || c == '_'))
          break;
       buff.offset++;
       *len = *len + 1;
-      query_peek_char(buff, &c, error);
+      query_peek_char(s, _len, buff, &c, err);
    }
 
-clean:
    return buff;
 }
 
-static struct buffer query_expect_char(struct buffer buff,
-      char c, const char ** error)
+static struct buffer query_expect_char(
+      char *s, size_t len,
+      struct buffer buff,
+      char c, const char ** err)
 {
    if ((unsigned)buff.offset >= buff.len)
-      query_raise_unexpected_eof(buff.offset, error);
+   {
+      snprintf(s, len,
+            "%" PRIu64 "::Unexpected EOF",
+            (uint64_t)buff.offset
+            );
+      *err = s;
+   }
    else if (buff.data[buff.offset] != c)
-      query_raise_unexpected_char(
-            buff.offset, c, buff.data[buff.offset], error);
+   {
+      snprintf(s, len,
+            "%" PRIu64 "::Expected '%c' found '%c'",
+            (uint64_t)buff.offset, c, buff.data[buff.offset]);
+      *err = s;
+   }
    else
       buff.offset++;
    return buff;
 }
 
-static struct buffer query_parse_argument(struct buffer buff,
-      struct argument *arg, const char **error)
+static struct buffer query_parse_argument(
+      char *s, size_t len,
+      struct buffer buff,
+      struct argument *arg, const char **err)
 {
    buff = query_chomp(buff);
 
    if (
-         isalpha((int)buff.data[buff.offset])
+         ISALPHA((int)buff.data[buff.offset])
          && !(
-               query_peek(buff, "nil")
-            || query_peek(buff, "true")
-            || query_peek(buff, "false")
-            || query_peek(buff, "b\"")
-            || query_peek(buff,  "b'") /* bin string prefix*/
+               query_peek(buff, "nil",   STRLEN_CONST("nil"))
+            || query_peek(buff, "true",  STRLEN_CONST("true"))
+            || query_peek(buff, "false", STRLEN_CONST("false"))
+            || query_peek(buff, "b\"",   STRLEN_CONST("b\""))
+            || query_peek(buff, "b'",    STRLEN_CONST("b'"))
+            /* bin string prefix*/
             )
       )
    {
       arg->type = AT_FUNCTION;
-      buff      = query_parse_method_call(buff,
-            &arg->a.invocation, error);
+      buff      = query_parse_method_call(s, len, buff,
+            &arg->a.invocation, err);
    }
-   else if (query_peek(buff, "{"))
+   else if (query_peek(buff, "{", STRLEN_CONST("{")))
    {
       arg->type = AT_FUNCTION;
-      buff      = query_parse_table(buff, &arg->a.invocation, error);
+      buff      = query_parse_table(s, len,
+                  buff, &arg->a.invocation, err);
    }
    else
    {
       arg->type = AT_VALUE;
-      buff      = query_parse_value(buff, &arg->a.value, error);
+      buff      = query_parse_value(s,
+                  len, buff, &arg->a.value, err);
    }
-   return buff;
-}
-
-static struct buffer query_parse_method_call(struct buffer buff,
-      struct invocation *invocation, const char **error)
-{
-   size_t func_name_len;
-   unsigned i;
-   struct argument args[QUERY_MAX_ARGS];
-   unsigned argi = 0;
-   const char *func_name = NULL;
-   struct registered_func *rf = registered_functions;
-
-   invocation->func = NULL;
-
-   buff = query_get_ident(buff, &func_name, &func_name_len, error);
-   if (*error)
-      goto clean;
-
-   buff = query_chomp(buff);
-   buff = query_expect_char(buff, '(', error);
-   if (*error)
-      goto clean;
-
-   while (rf->name)
-   {
-      if (strncmp(rf->name, func_name, func_name_len) == 0)
-      {
-         invocation->func = rf->func;
-         break;
-      }
-      rf++;
-   }
-
-   if (!invocation->func)
-   {
-      query_raise_unknown_function(buff.offset, func_name,
-            func_name_len, error);
-      goto clean;
-   }
-
-   buff = query_chomp(buff);
-   while (!query_peek(buff, ")"))
-   {
-      if (argi >= QUERY_MAX_ARGS)
-      {
-         query_raise_too_many_arguments(error);
-         goto clean;
-      }
-
-      buff = query_parse_argument(buff, &args[argi], error);
-
-      if (*error)
-         goto clean;
-
-      argi++;
-      buff = query_chomp(buff);
-      buff = query_expect_char(buff, ',', error);
-
-      if (*error)
-      {
-         *error = NULL;
-         break;
-      }
-      buff = query_chomp(buff);
-   }
-   buff = query_expect_char(buff, ')', error);
-
-   if (*error)
-      goto clean;
-
-   invocation->argc = argi;
-   invocation->argv = (argi > 0) ? (struct argument*)
-      malloc(sizeof(struct argument) * argi) : NULL;
-
-   if (!invocation->argv)
-   {
-      query_raise_enomem(error);
-      goto clean;
-   }
-   memcpy(invocation->argv, args,
-         sizeof(struct argument) * argi);
-
-   goto success;
-clean:
-   for (i = 0; i < argi; i++)
-      query_argument_free(&args[i]);
-success:
    return buff;
 }
 
@@ -738,8 +692,6 @@ static struct rmsgpack_dom_value query_func_all_map(
       struct rmsgpack_dom_value input,
       unsigned argc, const struct argument *argv)
 {
-   unsigned i;
-   struct argument arg;
    struct rmsgpack_dom_value res;
    struct rmsgpack_dom_value nil_value;
    struct rmsgpack_dom_value *value = NULL;
@@ -755,128 +707,130 @@ static struct rmsgpack_dom_value query_func_all_map(
       return res;
    }
 
-   if (input.type != RDT_MAP)
-      return res;
-
-   for (i = 0; i < argc; i += 2)
+   if (input.type == RDT_MAP)
    {
-      arg = argv[i];
-      if (arg.type != AT_VALUE)
+      unsigned i;
+      for (i = 0; i < argc; i += 2)
       {
-         res.val.bool_ = 0;
-         goto clean;
+         struct argument arg = argv[i];
+         if (arg.type != AT_VALUE)
+         {
+            res.val.bool_ = 0;
+            return res;
+         }
+         /* All missing fields are nil */
+         if (!(value = rmsgpack_dom_value_map_value(&input, &arg.a.value)))
+            value = &nil_value;
+         arg      = argv[i + 1];
+         if (arg.type == AT_VALUE)
+            res   = func_equals(*value, 1, &arg);
+         else
+         {
+            res   = query_func_is_true(arg.a.invocation.func(
+                     *value,
+                     arg.a.invocation.argc,
+                     arg.a.invocation.argv
+                     ), 0, NULL);
+            value = NULL;
+         }
+         if (!res.val.bool_)
+            break;
       }
-      value = rmsgpack_dom_value_map_value(&input, &arg.a.value);
-      if (!value) /* All missing fields are nil */
-         value = &nil_value;
-      arg = argv[i + 1];
-      if (arg.type == AT_VALUE)
-         res = func_equals(*value, 1, &arg);
-      else
-      {
-         res = query_func_is_true(arg.a.invocation.func(
-                  *value,
-                  arg.a.invocation.argc,
-                  arg.a.invocation.argv
-                  ), 0, NULL);
-         value = NULL;
-      }
-      if (!res.val.bool_)
-         break;
    }
-clean:
    return res;
 }
 
-static struct buffer query_parse_table(struct buffer buff,
-      struct invocation *invocation, const char **error)
+static struct buffer query_parse_table(
+      char *s, size_t len,
+      struct buffer buff,
+      struct invocation *invocation, const char **err)
 {
    unsigned i;
-   size_t ident_len;
+   size_t _len;
+   unsigned argi = 0;
    struct argument args[QUERY_MAX_ARGS];
    const char *ident_name = NULL;
-   unsigned argi = 0;
 
    buff = query_chomp(buff);
-   buff = query_expect_char(buff, '{', error);
+   buff = query_expect_char(s, len, buff, '{', err);
 
-   if (*error)
-      goto clean;
+   if (*err)
+      return buff;
 
    buff = query_chomp(buff);
 
-   while (!query_peek(buff, "}"))
+   while (!query_peek(buff, "}", STRLEN_CONST("}")))
    {
       if (argi >= QUERY_MAX_ARGS)
       {
-         query_raise_too_many_arguments(error);
+         strlcpy(s, "Too many arguments in function call.", len);
+         *err = s;
          goto clean;
       }
 
-      if (isalpha((int)buff.data[buff.offset]))
+      if (ISALPHA((int)buff.data[buff.offset]))
       {
-         buff = query_get_ident(buff, &ident_name, &ident_len, error);
+         buff = query_get_ident(s, len,
+               buff, &ident_name, &_len, err);
 
-         if (!*error)
+         if (!*err)
          {
             args[argi].a.value.type            = RDT_STRING;
-            args[argi].a.value.val.string.len  = (uint32_t)ident_len;
+            args[argi].a.value.val.string.len  = (uint32_t)_len;
             args[argi].a.value.val.string.buff = (char*)calloc(
-                  ident_len + 1,
-                  sizeof(char)
-                  );
+                  _len + 1, sizeof(char));
 
             if (!args[argi].a.value.val.string.buff)
                goto clean;
 
             strncpy(
                   args[argi].a.value.val.string.buff,
-                  ident_name,
-                  ident_len
-                  );
+                  ident_name, _len);
          }
       }
       else
-         buff = query_parse_string(buff, &args[argi].a.value, error);
+         buff = query_parse_string(s, len,
+               buff, &args[argi].a.value, err);
 
-      if (*error)
+      if (*err)
          goto clean;
 
       args[argi].type = AT_VALUE;
       buff            = query_chomp(buff);
       argi++;
-      buff = query_expect_char(buff, ':', error);
+      buff            = query_expect_char(s, len, buff, ':', err);
 
-      if (*error)
+      if (*err)
          goto clean;
 
       buff = query_chomp(buff);
 
       if (argi >= QUERY_MAX_ARGS)
       {
-         query_raise_too_many_arguments(error);
+         strlcpy(s, "Too many arguments in function call.", len);
+         *err = s;
          goto clean;
       }
 
-      buff = query_parse_argument(buff, &args[argi], error);
+      buff = query_parse_argument(s, len, buff, &args[argi], err);
 
-      if (*error)
+      if (*err)
          goto clean;
       argi++;
       buff = query_chomp(buff);
-      buff = query_expect_char(buff, ',', error);
+      buff = query_expect_char(s, len, buff, ',', err);
 
-      if (*error)
+      if (*err)
       {
-         *error = NULL;
+         *err = NULL;
          break;
       }
       buff = query_chomp(buff);
    }
 
-   buff = query_expect_char(buff, '}', error);
+   buff = query_expect_char(s, len, buff, '}', err);
 
-   if (*error)
+   if (*err)
       goto clean;
 
    invocation->func = query_func_all_map;
@@ -886,17 +840,116 @@ static struct buffer query_parse_table(struct buffer buff,
 
    if (!invocation->argv)
    {
-      query_raise_enomem(error);
+      s[0] = 'O';
+      s[1] = 'O';
+      s[2] = 'M';
+      s[3] = '\0';
+      *err = s;
+      goto clean;
+   }
+
+   memcpy(invocation->argv, args,
+         sizeof(struct argument) * argi);
+
+   return buff;
+
+clean:
+   for (i = 0; i < argi; i++)
+      query_argument_free(&args[i]);
+   return buff;
+}
+
+static struct buffer query_parse_method_call(
+      char *s, size_t len, struct buffer buff,
+      struct invocation *invocation, const char **err)
+{
+   unsigned i;
+   size_t _len;
+   struct argument args[QUERY_MAX_ARGS];
+   unsigned argi              = 0;
+   const char *func_name      = NULL;
+   struct registered_func *rf = registered_functions;
+
+   invocation->func           = NULL;
+
+   buff = query_get_ident(s, len, buff, &func_name, &_len, err);
+   if (*err)
+      return buff;
+
+   buff = query_chomp(buff);
+   buff = query_expect_char(s, len, buff, '(', err);
+   if (*err)
+      goto clean;
+
+   while (rf->name)
+   {
+      if (strncmp(rf->name, func_name, _len) == 0)
+      {
+         invocation->func = rf->func;
+         break;
+      }
+      rf++;
+   }
+
+   if (!invocation->func)
+   {
+      query_raise_unknown_function(s, len,
+            buff.offset, func_name, _len, err);
+      goto clean;
+   }
+
+   buff = query_chomp(buff);
+   while (!query_peek(buff, ")", STRLEN_CONST(")")))
+   {
+      if (argi >= QUERY_MAX_ARGS)
+      {
+         strlcpy(s, "Too many arguments in function call.", len);
+         *err = s;
+         goto clean;
+      }
+
+      buff = query_parse_argument(s, len, buff, &args[argi], err);
+
+      if (*err)
+         goto clean;
+
+      argi++;
+      buff = query_chomp(buff);
+      buff = query_expect_char(s, len, buff, ',', err);
+
+      if (*err)
+      {
+         *err = NULL;
+         break;
+      }
+      buff = query_chomp(buff);
+   }
+   buff = query_expect_char(s, len, buff, ')', err);
+
+   if (*err)
+      goto clean;
+
+   invocation->argc = argi;
+   invocation->argv = (argi > 0) ? (struct argument*)
+      malloc(sizeof(struct argument) * argi) : NULL;
+
+   if (!invocation->argv)
+   {
+      s[0] = 'O';
+      s[1] = 'O';
+      s[2] = 'M';
+      s[3] = '\0';
+      *err = s;
       goto clean;
    }
    memcpy(invocation->argv, args,
          sizeof(struct argument) * argi);
 
-   goto success;
+   return buff;
+
 clean:
    for (i = 0; i < argi; i++)
       query_argument_free(&args[i]);
-success:
    return buff;
 }
 
@@ -919,38 +972,58 @@ void libretrodb_query_free(void *q)
 }
 
 void *libretrodb_query_compile(libretrodb_t *db,
-      const char *query, size_t buff_len, const char **error_string)
+      const char *query, size_t len, const char **err_string)
 {
    struct buffer buff;
-   struct query *q = (struct query*)calloc(1, sizeof(*q));
+   /* TODO/FIXME - static local variable */
+   static char tmp_err_buff [MAX_ERROR_LEN] = {0};
+   struct query *q     = (struct query*)malloc(sizeof(*q));
+   size_t err_buff_len = sizeof(tmp_err_buff);
+
+   intermediate_res.val.int_  = 0;
+   intermediate_res.val.uint_ = 0;
 
    if (!q)
-      goto error;
+      return NULL;
 
-   q->ref_count  = 1;
-   buff.data     = query;
-   buff.len      = buff_len;
-   buff.offset   = 0;
-   *error_string = NULL;
+   q->ref_count        = 1;
+   q->root.argc        = 0;
+   q->root.func        = NULL;
+   q->root.argv        = NULL;
 
-   buff         = query_chomp(buff);
+   buff.data           = query;
+   buff.len            = len;
+   buff.offset         = 0;
+   *err_string         = NULL;
 
-   if (query_peek(buff, "{"))
+   buff                  = query_chomp(buff);
+
+   if (query_peek(buff, "{", STRLEN_CONST("{")))
    {
-      buff = query_parse_table(buff, &q->root, error_string);
-      if (*error_string)
+      buff = query_parse_table(tmp_err_buff,
+            err_buff_len, buff, &q->root, err_string);
+      if (*err_string)
          goto error;
    }
-   else if (isalpha((int)buff.data[buff.offset]))
-      buff = query_parse_method_call(buff, &q->root, error_string);
+   else if (ISALPHA((int)buff.data[buff.offset]))
+      buff = query_parse_method_call(tmp_err_buff,
+            err_buff_len,
+            buff, &q->root, err_string);
 
-   buff = query_expect_eof(buff, error_string);
-   if (*error_string)
+   buff = query_expect_eof(tmp_err_buff,
+            err_buff_len,
+            buff, err_string);
+
+   if (*err_string)
       goto error;
 
    if (!q->root.func)
    {
-      query_raise_unexpected_eof(buff.offset, error_string);
+      snprintf(tmp_err_buff, err_buff_len,
+            "%" PRIu64 "::Unexpected EOF",
+            (uint64_t)buff.offset
+            );
+      *err_string = tmp_err_buff;
       goto error;
    }
 
@@ -972,7 +1045,7 @@ void libretrodb_query_inc_ref(libretrodb_query_t *q)
 int libretrodb_query_filter(libretrodb_query_t *q,
       struct rmsgpack_dom_value *v)
 {
-   struct invocation inv = ((struct query *)q)->root;
+   struct invocation inv         = ((struct query *)q)->root;
    struct rmsgpack_dom_value res = inv.func(*v, inv.argc, inv.argv);
    return (res.type == RDT_BOOL && res.val.bool_);
 }

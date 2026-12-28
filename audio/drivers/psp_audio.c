@@ -34,56 +34,58 @@
 #include <pspkernel.h>
 #include <pspaudio.h>
 #elif defined(ORBIS)
-#if defined(HAVE_OOSDK)
-#include <orbis/AudioOut.h>
-#else
-#include <audioout.h>
-#endif
-#include "../../defines/ps4_defines.h"
+#include <libSceAudioOut.h>
+#include <defines/ps4_defines.h>
+#include <verbosity.h>
 #endif
 
-#include "../../retroarch.h"
+#include "../audio_driver.h"
 
 typedef struct psp_audio
 {
-   bool nonblock;
-
    uint32_t* buffer;
    uint32_t* zeroBuffer;
-
-   SceUID thread;
-   int rate;
-
-   volatile bool running;
-   volatile uint16_t read_pos;
-   volatile uint16_t write_pos;
 
    sthread_t *worker_thread;
    slock_t *fifo_lock;
    scond_t *cond;
    slock_t *cond_lock;
 
+   SceUID thread;
+
+   int port;
+   int rate;
+
+   volatile uint16_t read_pos;
+   volatile uint16_t write_pos;
+
+   volatile bool running;
+   bool nonblock;
 } psp_audio_t;
 
 #define AUDIO_OUT_COUNT 512u
 #define AUDIO_BUFFER_SIZE (1u<<13u)
 #define AUDIO_BUFFER_SIZE_MASK (AUDIO_BUFFER_SIZE-1)
 
-static void audioMainLoop(void *data)
+/* Return port used */
+static int psp_configure_audio(unsigned rate)
+{
+#if defined(VITA)
+   return sceAudioOutOpenPort(
+         SCE_AUDIO_OUT_PORT_TYPE_MAIN, AUDIO_OUT_COUNT,
+         rate, SCE_AUDIO_OUT_MODE_STEREO);
+#elif defined(ORBIS)
+   return sceAudioOutOpen(0xff,
+         SCE_AUDIO_OUT_PORT_TYPE_MAIN, 0, AUDIO_OUT_COUNT,
+         rate, SCE_AUDIO_OUT_MODE_STEREO);
+#else
+   return sceAudioSRCChReserve(AUDIO_OUT_COUNT, rate, 2);
+#endif
+}
+
+static void psp_audio_mainloop(void *data)
 {
    psp_audio_t* psp = (psp_audio_t*)data;
-
-#if defined(VITA)
-   int port         = sceAudioOutOpenPort(
-         SCE_AUDIO_OUT_PORT_TYPE_MAIN, AUDIO_OUT_COUNT,
-         psp->rate, SCE_AUDIO_OUT_MODE_STEREO);
-#elif defined(ORBIS)
-   int port         = sceAudioOutOpen(0xff,
-         SCE_AUDIO_OUT_PORT_TYPE_MAIN, 0, AUDIO_OUT_COUNT,
-         psp->rate, SCE_AUDIO_OUT_MODE_STEREO);
-#else
-   sceAudioSRCChReserve(AUDIO_OUT_COUNT, psp->rate, 2);
-#endif
 
    while (psp->running)
    {
@@ -109,22 +111,16 @@ static void audioMainLoop(void *data)
       slock_unlock(psp->cond_lock);
 
 #if defined(VITA) || defined(ORBIS)
-      sceAudioOutOutput(port,
+      sceAudioOutOutput(psp->port,
         cond ? (psp->zeroBuffer)
               : (psp->buffer + read_pos_2));
 #else
-      sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX, cond ? (psp->zeroBuffer)
+      sceAudioSRCOutputBlocking(PSP_AUDIO_VOLUME_MAX,
+              cond
+            ? (psp->zeroBuffer)
             : (psp->buffer + read_pos));
 #endif
    }
-
-#if defined(VITA)
-   sceAudioOutReleasePort(port);
-#elif defined(ORBIS)
-   sceAudioOutClose(port);
-#else
-   sceAudioSRCChRelease();
-#endif
 
    return;
 }
@@ -134,37 +130,39 @@ static void *psp_audio_init(const char *device,
       unsigned block_frames,
       unsigned *new_rate)
 {
+   int port;
    psp_audio_t *psp = (psp_audio_t*)calloc(1, sizeof(psp_audio_t));
 
    if (!psp)
       return NULL;
 
-   (void)device;
-   (void)latency;
+   if ((port = psp_configure_audio(rate)) < 0)
+   {
+      free(psp);
+      return NULL;
+   }
 
 #if defined(ORBIS)
    sceAudioOutInit();
 #endif
    /* Cache aligned, not necessary but helpful. */
-   psp->buffer      = (uint32_t*)
-      memalign(64, AUDIO_BUFFER_SIZE * sizeof(uint32_t));
+   psp->buffer        = (uint32_t*)malloc(AUDIO_BUFFER_SIZE * sizeof(uint32_t));
    memset(psp->buffer, 0, AUDIO_BUFFER_SIZE * sizeof(uint32_t));
 
-   psp->zeroBuffer  = (uint32_t*)
-      memalign(64, AUDIO_OUT_COUNT   * sizeof(uint32_t));
+   psp->zeroBuffer    = (uint32_t*)malloc(AUDIO_OUT_COUNT   * sizeof(uint32_t));
    memset(psp->zeroBuffer, 0, AUDIO_OUT_COUNT * sizeof(uint32_t));
 
-   psp->read_pos    = 0;
-   psp->write_pos   = 0;
-   psp->rate        = rate;
+   psp->read_pos      = 0;
+   psp->write_pos     = 0;
+   psp->port          = port;
 
-   psp->fifo_lock = slock_new();
-   psp->cond_lock = slock_new();
-   psp->cond = scond_new();
+   psp->fifo_lock     = slock_new();
+   psp->cond_lock     = slock_new();
+   psp->cond          = scond_new();
 
-   psp->nonblock    = false;
-   psp->running     = true;
-   psp->worker_thread = sthread_create(audioMainLoop, psp);
+   psp->nonblock      = false;
+   psp->running       = true;
+   psp->worker_thread = sthread_create(psp_audio_mainloop, psp);
 
    return psp;
 }
@@ -172,34 +170,45 @@ static void *psp_audio_init(const char *device,
 static void psp_audio_free(void *data)
 {
    psp_audio_t* psp = (psp_audio_t*)data;
-   if(!psp)
+   if (!psp)
       return;
 
-   if(psp->running){
+   if (psp->running)
+   {
       if (psp->worker_thread)
       {
-            psp->running = false;
-            sthread_join(psp->worker_thread);
+         psp->running = false;
+         sthread_join(psp->worker_thread);
       }
 
       if (psp->cond)
-            scond_free(psp->cond);
+         scond_free(psp->cond);
       if (psp->fifo_lock)
-            slock_free(psp->fifo_lock);
+         slock_free(psp->fifo_lock);
       if (psp->cond_lock)
-            slock_free(psp->cond_lock);
+         slock_free(psp->cond_lock);
    }
    free(psp->buffer);
    psp->worker_thread = NULL;
    free(psp->zeroBuffer);
+
+#if defined(VITA)
+      sceAudioOutReleasePort(psp->port);
+#elif defined(ORBIS)
+      sceAudioOutClose(psp->port);
+#else
+      sceAudioSRCChRelease();
+#endif
+
    free(psp);
+
 }
 
-static ssize_t psp_audio_write(void *data, const void *buf, size_t size)
+static ssize_t psp_audio_write(void *data, const void *s, size_t len)
 {
-   psp_audio_t* psp     = (psp_audio_t*)data;
-   uint16_t write_pos   = psp->write_pos;
-   uint16_t sampleCount = size / sizeof(uint32_t);
+   psp_audio_t* psp      = (psp_audio_t*)data;
+   uint16_t write_pos    = psp->write_pos;
+   uint16_t sample_count = len / sizeof(uint32_t);
 
    if (!psp->running)
       return -1;
@@ -207,35 +216,34 @@ static ssize_t psp_audio_write(void *data, const void *buf, size_t size)
    if (psp->nonblock)
    {
       if (AUDIO_BUFFER_SIZE - ((uint16_t)
-               (psp->write_pos - psp->read_pos) & AUDIO_BUFFER_SIZE_MASK) < size)
+               (psp->write_pos - psp->read_pos) & AUDIO_BUFFER_SIZE_MASK) < len)
          return 0;
    }
 
    slock_lock(psp->cond_lock);
    while (AUDIO_BUFFER_SIZE - ((uint16_t)
-      (psp->write_pos - psp->read_pos) & AUDIO_BUFFER_SIZE_MASK) < size)
+      (psp->write_pos - psp->read_pos) & AUDIO_BUFFER_SIZE_MASK) < len)
       scond_wait(psp->cond, psp->cond_lock);
    slock_unlock(psp->cond_lock);
 
    slock_lock(psp->fifo_lock);
-   if((write_pos + sampleCount) > AUDIO_BUFFER_SIZE)
+   if ((write_pos + sample_count) > AUDIO_BUFFER_SIZE)
    {
-      memcpy(psp->buffer + write_pos, buf,
+      memcpy(psp->buffer + write_pos, s,
             (AUDIO_BUFFER_SIZE - write_pos) * sizeof(uint32_t));
-      memcpy(psp->buffer, (uint32_t*) buf +
+      memcpy(psp->buffer, (uint32_t*)s +
             (AUDIO_BUFFER_SIZE - write_pos),
-            (write_pos + sampleCount - AUDIO_BUFFER_SIZE) * sizeof(uint32_t));
+            (write_pos + sample_count - AUDIO_BUFFER_SIZE) * sizeof(uint32_t));
    }
    else
-      memcpy(psp->buffer + write_pos, buf, size);
+      memcpy(psp->buffer + write_pos, s, len);
 
-   write_pos      += sampleCount;
+   write_pos      += sample_count;
    write_pos      &= AUDIO_BUFFER_SIZE_MASK;
    psp->write_pos  = write_pos;
 
    slock_unlock(psp->fifo_lock);
-   return size;
-
+   return len;
 }
 
 static bool psp_audio_alive(void *data)
@@ -253,14 +261,15 @@ static bool psp_audio_stop(void *data)
 #if defined(ORBIS)
    return false;
 #else
-   if (psp){
+   if (psp)
+   {
       psp->running = false;
 
-      if (!psp->worker_thread)
-      return true;
-
-      sthread_join(psp->worker_thread);
-      psp->worker_thread = NULL;
+      if (psp->worker_thread)
+      {
+         sthread_join(psp->worker_thread);
+         psp->worker_thread = NULL;
+      }
    }
    return true;
 #endif
@@ -270,13 +279,13 @@ static bool psp_audio_start(void *data, bool is_shutdown)
 {
    psp_audio_t* psp = (psp_audio_t*)data;
 
-   if(psp && psp->running)
-      return true;
-
-   if (!psp->worker_thread)
+   if (psp && !psp->running)
    {
-      psp->running = true;
-      psp->worker_thread = sthread_create(audioMainLoop, psp);
+      if (!psp->worker_thread)
+      {
+         psp->running       = true;
+         psp->worker_thread = sthread_create(psp_audio_mainloop, psp);
+      }
    }
 
    return true;
@@ -289,29 +298,24 @@ static void psp_audio_set_nonblock_state(void *data, bool toggle)
       psp->nonblock = toggle;
 }
 
-static bool psp_audio_use_float(void *data)
-{
-   (void)data;
-   return false;
-}
-
 static size_t psp_write_avail(void *data)
 {
-   size_t val;
+   size_t _len;
    psp_audio_t* psp = (psp_audio_t*)data;
 
    if (!psp||!psp->running)
       return 0;
    slock_lock(psp->fifo_lock);
-   val = AUDIO_BUFFER_SIZE - ((uint16_t)
+   _len = AUDIO_BUFFER_SIZE - ((uint16_t)
          (psp->write_pos - psp->read_pos) & AUDIO_BUFFER_SIZE_MASK);
    slock_unlock(psp->fifo_lock);
-   return val;
+   return _len;
 }
 
+/* TODO/FIXME - implement? */
+static bool psp_audio_use_float(void *data) { return false; }
 static size_t psp_buffer_size(void *data)
 {
-   /* TODO */
    return AUDIO_BUFFER_SIZE /** sizeof(uint32_t)*/;
 }
 

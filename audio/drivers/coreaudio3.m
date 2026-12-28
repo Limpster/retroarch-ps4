@@ -22,17 +22,21 @@
 #include <stdlib.h>
 #include <memory.h>
 
-#include "../../retroarch.h"
+#include "../audio_driver.h"
+#include "../../verbosity.h"
 
 #pragma mark - ringbuffer
+
+#define UNLIKELY(x) __builtin_expect((x), 0)
+#define LIKELY(x)   __builtin_expect((x), 1)
 
 typedef struct ringbuffer
 {
    float *buffer;
    size_t cap;
+   size_t write_ptr;
+   size_t read_ptr;
    atomic_int len;
-   size_t writePtr;
-   size_t readPtr;
 } ringbuffer_t;
 
 typedef ringbuffer_t * ringbuffer_h;
@@ -44,7 +48,7 @@ static inline size_t rb_len(ringbuffer_h r)
 
 static inline size_t rb_cap(ringbuffer_h r)
 {
-   return (r->readPtr + r->cap - r->writePtr) % r->cap;
+   return (r->read_ptr + r->cap - r->write_ptr) % r->cap;
 }
 
 static inline size_t rb_avail(ringbuffer_h r)
@@ -54,17 +58,17 @@ static inline size_t rb_avail(ringbuffer_h r)
 
 static inline void rb_advance_write(ringbuffer_h r)
 {
-   r->writePtr = (r->writePtr + 1) % r->cap;
+   r->write_ptr = (r->write_ptr + 1) % r->cap;
 }
 
 static inline void rb_advance_write_n(ringbuffer_h r, size_t n)
 {
-   r->writePtr = (r->writePtr + n) % r->cap;
+   r->write_ptr = (r->write_ptr + n) % r->cap;
 }
 
 static inline void rb_advance_read(ringbuffer_h r)
 {
-   r->readPtr = (r->readPtr + 1) % r->cap;
+   r->read_ptr = (r->read_ptr + 1) % r->cap;
 }
 
 static inline void rb_len_add(ringbuffer_h r, int n)
@@ -79,11 +83,11 @@ static inline void rb_len_sub(ringbuffer_h r, int n)
 
 static void rb_init(ringbuffer_h r, size_t cap)
 {
-   r->buffer   = malloc(cap * sizeof(float));
-   r->cap      = cap;
+   r->buffer     = malloc(cap * sizeof(float));
+   r->cap        = cap;
    atomic_init(&r->len, 0);
-   r->writePtr = 0;
-   r->readPtr  = 0;
+   r->write_ptr  = 0;
+   r->read_ptr   = 0;
 }
 
 static void rb_free(ringbuffer_h r)
@@ -92,9 +96,6 @@ static void rb_free(ringbuffer_h r)
    memset(r, 0, sizeof(*r));
 }
 
-#define UNLIKELY(x) __builtin_expect((x), 0)
-#define LIKELY(x)   __builtin_expect((x), 1)
-
 static void rb_write_data(ringbuffer_h r, const float *data, size_t len)
 {
    size_t avail       = rb_avail(r);
@@ -102,14 +103,14 @@ static void rb_write_data(ringbuffer_h r, const float *data, size_t len)
    size_t first_write = n;
    size_t rest_write  = 0;
 
-   if (r->writePtr + n > r->cap)
+   if (r->write_ptr + n > r->cap)
    {
-      first_write = r->cap - r->writePtr;
-      rest_write  = n - first_write;
+      first_write     = r->cap - r->write_ptr;
+      rest_write      = n - first_write;
    }
 
-   memcpy(r->buffer + r->writePtr, data, first_write*sizeof(float));
-   memcpy(r->buffer, data + first_write, rest_write*sizeof(float));
+   memcpy(r->buffer + r->write_ptr, data, first_write * sizeof(float));
+   memcpy(r->buffer, data + first_write, rest_write * sizeof(float));
 
    rb_advance_write_n(r, n);
    rb_len_add(r, (int)n);
@@ -126,9 +127,9 @@ static void rb_read_data(ringbuffer_h r,
       int i       = 0;
       for (; i < n/2; i++)
       {
-         d0[i] = r->buffer[r->readPtr];
+         d0[i] = r->buffer[r->read_ptr];
          rb_advance_read(r);
-         d1[i] = r->buffer[r->readPtr];
+         d1[i] = r->buffer[r->read_ptr];
          rb_advance_read(r);
       }
 
@@ -154,7 +155,7 @@ static void rb_read_data(ringbuffer_h r,
 
 #pragma mark - CoreAudio3
 
-static bool g_interrupted;
+static bool coreaudio3_g_interrupted;
 
 @interface CoreAudio3 : NSObject {
    ringbuffer_t _rb;
@@ -203,7 +204,7 @@ static bool g_interrupted;
          return nil;
 
       format = au.outputBusses[0].format;
-      if (format.channelCount != 2)
+      if (format.channelCount < 2)
          return nil;
 
       renderFormat = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
@@ -226,7 +227,7 @@ static bool g_interrupted;
 
       _au = au;
 
-      RARCH_LOG("[CoreAudio3]: Using buffer size of %u bytes: (latency = %u ms)\n", (unsigned)self.bufferSizeInBytes, latency);
+      RARCH_LOG("[CoreAudio3] Using buffer size of %u bytes: (latency = %u ms).\n", (unsigned)self.bufferSizeInBytes, latency);
 
       [self start];
    }
@@ -259,8 +260,8 @@ static bool g_interrupted;
 }
 
 - (ssize_t)writeFloat:(const float *)data samples:(size_t)samples {
-   size_t written = 0;
-   while (!g_interrupted && samples > 0)
+   size_t _len = 0;
+   while (!coreaudio3_g_interrupted && samples > 0)
    {
       size_t write_avail = rb_avail(&_rb);
       if (write_avail > samples)
@@ -268,7 +269,7 @@ static bool g_interrupted;
 
       rb_write_data(&_rb, data, write_avail);
       data    += write_avail;
-      written += write_avail;
+      _len    += write_avail;
       samples -= write_avail;
 
       if (_nonBlock)
@@ -278,7 +279,7 @@ static bool g_interrupted;
          dispatch_semaphore_wait(_sema, DISPATCH_TIME_FOREVER);
    }
 
-   return written;
+   return _len;
 }
 
 @end
@@ -306,12 +307,11 @@ static void *coreaudio3_init(const char *device,
    return (__bridge_retained void *)dev;
 }
 
-static ssize_t coreaudio3_write(void *data,
-      const void *buf_, size_t size)
+static ssize_t coreaudio3_write(void *data, const void *buf_, size_t len)
 {
    CoreAudio3 *dev = (__bridge CoreAudio3 *)data;
    return [dev writeFloat:(const float *)
-             buf_ samples:size/sizeof(float)] * sizeof(float);
+             buf_ samples:len / sizeof(float)] * sizeof(float);
 }
 
 static void coreaudio3_set_nonblock_state(void *data, bool state)
@@ -327,8 +327,7 @@ static bool coreaudio3_alive(void *data)
 {
    CoreAudio3 *dev = (__bridge CoreAudio3 *)data;
    if (dev == nil)
-      return NO;
-
+      return false;
    return !dev.paused;
 }
 
@@ -336,8 +335,7 @@ static bool coreaudio3_stop(void *data)
 {
    CoreAudio3 *dev = (__bridge CoreAudio3 *)data;
    if (dev == nil)
-      return NO;
-
+      return false;
    [dev stop];
    return dev.paused;
 }
@@ -346,16 +344,13 @@ static bool coreaudio3_start(void *data, bool is_shutdown)
 {
    CoreAudio3 *dev = (__bridge CoreAudio3 *)data;
    if (dev == nil)
-      return NO;
+      return false;
 
    [dev start];
    return !dev.paused;
 }
 
-static bool coreaudio3_use_float(void *data)
-{
-   return YES;
-}
+static bool coreaudio3_use_float(void *data) { return true; }
 
 static size_t coreaudio3_write_avail(void *data)
 {

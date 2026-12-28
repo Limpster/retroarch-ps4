@@ -30,22 +30,39 @@
 
 #include "disk_control_interface.h"
 
+#ifdef HAVE_GFX_WIDGETS
+#include "gfx/gfx_widgets.h"
+#endif
+
+#ifdef HAVE_CHEEVOS
+#include "cheevos/cheevos.h"
+#endif
+
 /*****************/
 /* Configuration */
 /*****************/
 
-/* Sets all disk interface callback functions
- * to NULL */
+/**
+ * disk_control_reset_callback:
+ *
+ * Sets all disk interface callback functions
+ * to NULL
+ **/
 static void disk_control_reset_callback(
       disk_control_interface_t *disk_control)
 {
    if (!disk_control)
       return;
 
-   memset(&disk_control->cb, 0, sizeof(struct retro_disk_control_ext_callback));
+   memset(&disk_control->cb, 0,
+         sizeof(struct retro_disk_control_ext_callback));
 }
 
-/* Set v0 disk interface callback functions */
+/**
+ * disk_control_set_callback:
+ *
+ * Set v0 disk interface callback functions
+ **/
 void disk_control_set_callback(
       disk_control_interface_t *disk_control,
       const struct retro_disk_control_callback *cb)
@@ -67,7 +84,11 @@ void disk_control_set_callback(
    disk_control->cb.add_image_index     = cb->add_image_index;
 }
 
-/* Set v1+ disk interface callback functions */
+/**
+ * disk_control_set_ext_callback:
+ *
+ * Set v1+ disk interface callback functions
+ **/
 void disk_control_set_ext_callback(
       disk_control_interface_t *disk_control,
       const struct retro_disk_control_ext_callback *cb)
@@ -97,71 +118,80 @@ void disk_control_set_ext_callback(
 /* Status */
 /**********/
 
-/* Returns true if core supports basic disk
- * control functionality
+/**
+ * disk_control_enabled:
+ *
+ * Leaf function.
+ *
+ * @return true if core supports basic disk control functionality
  * - set_eject_state
  * - get_eject_state
  * - get_image_index
  * - set_image_index
- * - get_num_images */
+ * - get_num_images
+ **/
 bool disk_control_enabled(
       disk_control_interface_t *disk_control)
 {
-   if (!disk_control)
-      return false;
-
-   if (disk_control->cb.set_eject_state &&
-       disk_control->cb.get_eject_state &&
-       disk_control->cb.get_image_index &&
-       disk_control->cb.set_image_index &&
-       disk_control->cb.get_num_images)
+   if (     disk_control
+         && disk_control->cb.set_eject_state
+         && disk_control->cb.get_eject_state
+         && disk_control->cb.get_image_index
+         && disk_control->cb.set_image_index
+         && disk_control->cb.get_num_images)
       return true;
-
    return false;
 }
 
-/* Returns true if core supports disk append
- * functionality
+/**
+ * disk_control_append_enabled:
+ *
+ * Leaf function.
+ *
+ * @return true if core supports disk append functionality
  * - replace_image_index
- * - add_image_index */
+ * - add_image_index
+ **/
 bool disk_control_append_enabled(
       disk_control_interface_t *disk_control)
 {
-   if (!disk_control)
-      return false;
-
-   if (disk_control->cb.replace_image_index &&
-       disk_control->cb.add_image_index)
+   if (     disk_control
+         && disk_control->cb.replace_image_index
+         && disk_control->cb.add_image_index)
       return true;
-
    return false;
 }
 
-/* Returns true if core supports image
- * labels
- * - get_image_label */
+/**
+ * disk_control_image_label_enabled:
+ *
+ * Leaf function.
+ *
+ * @return true if core supports image labels
+ * - get_image_label
+ **/
 bool disk_control_image_label_enabled(
       disk_control_interface_t *disk_control)
 {
-   if (!disk_control || !disk_control->cb.get_image_label)
-      return false;
-   return true;
+   return disk_control && disk_control->cb.get_image_label;
 }
 
-/* Returns true if core supports setting
- * initial disk index
+/**
+ * disk_control_initial_image_enabled:
+ *
+ * Leaf function.
+ *
+ * @return true if core supports setting initial disk index
  * - set_initial_image
- * - get_image_path */
+ * - get_image_path
+ **/
 bool disk_control_initial_image_enabled(
       disk_control_interface_t *disk_control)
 {
-   if (!disk_control)
-      return false;
-
-   if (disk_control->cb.set_initial_image &&
-       disk_control->cb.get_image_path)
+   if (     disk_control
+         && disk_control->cb.set_initial_image
+         && disk_control->cb.get_image_path)
       return true;
-
    return false;
 }
 
@@ -169,7 +199,11 @@ bool disk_control_initial_image_enabled(
 /* Getters */
 /***********/
 
-/* Returns true if disk is currently ejected */
+/**
+ * disk_control_get_eject_state:
+ *
+ * @return true if disk is currently ejected
+ **/
 bool disk_control_get_eject_state(
       disk_control_interface_t *disk_control)
 {
@@ -178,8 +212,11 @@ bool disk_control_get_eject_state(
    return disk_control->cb.get_eject_state();
 }
 
-/* Returns number of disk images registered
- * by the core */
+/**
+ * disk_control_get_num_images:
+ *
+ * @return number of disk images registered by the core
+ **/
 unsigned disk_control_get_num_images(
       disk_control_interface_t *disk_control)
 {
@@ -188,7 +225,11 @@ unsigned disk_control_get_num_images(
    return disk_control->cb.get_num_images();
 }
 
-/* Returns currently selected disk image index */
+/**
+ * disk_control_get_image_index:
+ *
+ * @return currently selected disk image index
+ **/
 unsigned disk_control_get_image_index(
       disk_control_interface_t *disk_control)
 {
@@ -197,14 +238,18 @@ unsigned disk_control_get_image_index(
    return disk_control->cb.get_image_index();
 }
 
-/* Fetches core-provided disk image label
+/**
+ * disk_control_get_image_label:
+ *
+ * Fetches core-provided disk image label
  * (label is set to an empty string if core
- * does not support image labels) */
+ * does not support image labels)
+ **/
 void disk_control_get_image_label(
       disk_control_interface_t *disk_control,
-      unsigned index, char *label, size_t len)
+      unsigned index, char *s, size_t len)
 {
-   if (!label || len < 1)
+   if (!s || len < 1)
       return;
 
    if (!disk_control)
@@ -213,142 +258,168 @@ void disk_control_get_image_label(
    if (!disk_control->cb.get_image_label)
       goto error;
 
-   if (!disk_control->cb.get_image_label(index, label, len))
+   if (!disk_control->cb.get_image_label(index, s, len))
       goto error;
 
    return;
 
 error:
-   label[0] = '\0';
+   s[0] = '\0';
 }
 
 /***********/
 /* Setters */
 /***********/
 
-/* Generates an appropriate log/notification message
- * for a disk index change event */
-static void disk_control_get_index_set_msg(
+/**
+ * disk_control_get_index_set_msg:
+ *
+ * Generates an appropriate log/notification message
+ * for a disk index change event
+ **/
+static size_t disk_control_get_index_set_msg(
       disk_control_interface_t *disk_control,
       unsigned num_images, unsigned index, bool success,
-      unsigned *msg_duration, char *msg, size_t len)
+      unsigned *msg_duration, char *s, size_t len)
 {
-   bool has_label = false;
-   char image_label[128];
-
-   image_label[0] = '\0';
-
-   if (!disk_control || !msg_duration || !msg || len < 1)
-      return;
-
-   /* Attempt to get image label */
-   if (index < num_images)
-   {
-      disk_control_get_image_label(
-            disk_control, index, image_label, sizeof(image_label));
-      has_label = !string_is_empty(image_label);
-   }
-
-   /* Get message duration
-    * > Default is 60
-    * > If a label is shown, then increase duration by 50%
-    * > For errors, duration is always 180 */
-   *msg_duration = success ?
-         (has_label ? 90 : 60) :
-         180;
-
+   size_t _len    = 0;
+   if (!disk_control || !msg_duration || !s || len < 1)
+      return 0;
    /* Check whether image was inserted or removed */
    if (index < num_images)
    {
+      char image_label[128];
+      bool has_label = false;
+      image_label[0] = '\0';
+      disk_control_get_image_label(
+            disk_control, index, image_label, sizeof(image_label));
+
+      has_label      = !string_is_empty(image_label);
+
+      /* Get message duration
+       * > Default is 60
+       * > If a label is shown, then increase duration by 50%
+       * > For errors, duration is always 180 */
+      *msg_duration  = success ? (has_label ? 90 : 60) : 180;
+
+      _len = strlcpy(s,
+            success
+            ? msg_hash_to_str(MSG_SETTING_DISK_IN_TRAY)
+            : msg_hash_to_str(MSG_FAILED_TO_SET_DISK), len);
       if (has_label)
-         snprintf(
-               msg, len, "%s: %u/%u - %s",
-               success ? msg_hash_to_str(MSG_SETTING_DISK_IN_TRAY) :
-                     msg_hash_to_str(MSG_FAILED_TO_SET_DISK),
+         _len += snprintf(
+               s + _len, len - _len, ": %u/%u - %s",
                index + 1, num_images, image_label);
       else
-         snprintf(
-               msg, len, "%s: %u/%u",
-               success ? msg_hash_to_str(MSG_SETTING_DISK_IN_TRAY) :
-                     msg_hash_to_str(MSG_FAILED_TO_SET_DISK),
+         _len += snprintf(
+               s + _len, len - _len, ": %u/%u",
                index + 1, num_images);
    }
    else
-      strlcpy(
-            msg,
-            success ? msg_hash_to_str(MSG_REMOVED_DISK_FROM_TRAY) :
-                  msg_hash_to_str(MSG_FAILED_TO_REMOVE_DISK_FROM_TRAY),
+   {
+      *msg_duration = success ? 60 : 180;
+      _len += strlcpy(
+            s,
+            success
+            ? msg_hash_to_str(MSG_REMOVED_DISK_FROM_TRAY)
+            : msg_hash_to_str(MSG_FAILED_TO_REMOVE_DISK_FROM_TRAY),
             len);
+   }
+   return _len;
 }
 
-/* Sets the eject state of the virtual disk tray */
+/**
+ * disk_control_set_eject_state:
+ *
+ * Sets the eject state of the virtual disk tray
+ **/
 bool disk_control_set_eject_state(
       disk_control_interface_t *disk_control,
       bool eject, bool verbosity)
 {
-   bool error = false;
+   bool err = false;
    char msg[128];
-
-   msg[0] = '\0';
+   size_t _len;
 
    if (!disk_control || !disk_control->cb.set_eject_state)
       return false;
 
    /* Set eject state */
    if (disk_control->cb.set_eject_state(eject))
-      snprintf(
-            msg, sizeof(msg), "%s %s",
-            eject ? msg_hash_to_str(MSG_DISK_EJECTED) :
-                  msg_hash_to_str(MSG_DISK_CLOSED),
-            msg_hash_to_str(MSG_VIRTUAL_DISK_TRAY));
+      _len  = strlcpy(
+            msg,
+            eject
+            ? msg_hash_to_str(MSG_DISK_EJECTED)
+            : msg_hash_to_str(MSG_DISK_CLOSED),
+              sizeof(msg));
    else
    {
-      error = true;
-      snprintf(
-            msg, sizeof(msg), "%s %s %s",
-            msg_hash_to_str(MSG_FAILED_TO),
-            eject ? msg_hash_to_str(MSG_VIRTUAL_DISK_TRAY_EJECT) :
-                  msg_hash_to_str(MSG_VIRTUAL_DISK_TRAY_CLOSE),
-            msg_hash_to_str(MSG_VIRTUAL_DISK_TRAY));
+      err  = true;
+      _len = strlcpy(
+            msg,
+            eject
+            ? msg_hash_to_str(MSG_VIRTUAL_DISK_TRAY_EJECT)
+            : msg_hash_to_str(MSG_VIRTUAL_DISK_TRAY_CLOSE),
+              sizeof(msg));
    }
 
-   if (!string_is_empty(msg))
+   if (_len > 0)
    {
-      if (error)
-         RARCH_ERR("%s\n", msg);
+      if (err)
+         RARCH_ERR("[Disc] %s\n", msg);
       else
-         RARCH_LOG("%s\n", msg);
+         RARCH_LOG("[Disc] %s\n", msg);
 
       /* Errors should always be displayed */
-      if (verbosity || error)
+      if (verbosity || err)
          runloop_msg_queue_push(
-               msg, 1, error ? 180 : 60,
-               true, NULL,
-               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+               msg, _len, 2, err ? 180 : 60, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT,
+               err ? MESSAGE_QUEUE_CATEGORY_ERROR : MESSAGE_QUEUE_CATEGORY_INFO);
    }
 
-   return !error;
+#ifdef HAVE_CHEEVOS
+   if (!err && !eject)
+   {
+      if (disk_control->cb.get_image_index && disk_control->cb.get_image_path)
+      {
+         char image_path[PATH_MAX_LENGTH] = "";
+         unsigned image_index = disk_control->cb.get_image_index();
+
+         if (disk_control->cb.get_image_path(image_index, image_path, sizeof(image_path)))
+            rcheevos_change_disc(image_path, false);
+      }
+   }
+#endif
+
+   return !err;
 }
 
-/* Sets currently selected disk index
- * NOTE: Will fail if disk is not currently ejected */
+/**
+ * disk_control_set_index:
+ *
+ * Sets currently selected disk index
+ *
+ * NOTE: Will fail if disk is not currently ejected
+ **/
 bool disk_control_set_index(
       disk_control_interface_t *disk_control,
       unsigned index, bool verbosity)
 {
-   bool error            = false;
+   size_t _len;
+   bool err              = false;
    unsigned num_images   = 0;
    unsigned msg_duration = 0;
-   char msg[PATH_MAX_LENGTH];
+   char msg[128];
 
    msg[0] = '\0';
 
    if (!disk_control)
       return false;
 
-   if (!disk_control->cb.get_eject_state ||
-       !disk_control->cb.get_num_images ||
-       !disk_control->cb.set_image_index)
+   if (   !disk_control->cb.get_eject_state
+       || !disk_control->cb.get_num_images
+       || !disk_control->cb.set_image_index)
       return false;
 
    /* Ensure that disk is currently ejected */
@@ -359,45 +430,45 @@ bool disk_control_set_index(
    num_images = disk_control->cb.get_num_images();
 
    /* Perform 'set index' action */
-   error = !disk_control->cb.set_image_index(index);
+   err = !disk_control->cb.set_image_index(index);
 
    /* Get log/notification message */
-   disk_control_get_index_set_msg(
-         disk_control, num_images, index, !error,
+   _len = disk_control_get_index_set_msg(
+         disk_control, num_images, index, !err,
          &msg_duration, msg, sizeof(msg));
 
    /* Output log/notification message */
-   if (!string_is_empty(msg))
+   if (_len > 0)
    {
-      if (error)
-         RARCH_ERR("%s\n", msg);
+      if (err)
+         RARCH_ERR("[Disc] %s\n", msg);
       else
-         RARCH_LOG("%s\n", msg);
+         RARCH_LOG("[Disc] %s\n", msg);
 
       /* Errors should always be displayed */
-      if (verbosity || error)
-         runloop_msg_queue_push(
-               msg, 1, msg_duration,
-               true, NULL,
+      if (verbosity)
+#ifdef HAVE_GFX_WIDGETS
+         gfx_widget_set_generic_message(msg, msg_duration * 10);
+#else
+         runloop_msg_queue_push(msg, _len, 2, msg_duration, true, NULL,
                MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+#endif
+      else if (err)
+         runloop_msg_queue_push(msg, _len, 2, msg_duration, true, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
    }
 
    /* If operation was successful, update disk
     * index record (if enabled) */
-   if (!error && disk_control->record_enabled)
+   if (!err && disk_control->record_enabled)
    {
-      if (disk_control->cb.get_image_index &&
-          disk_control->cb.get_image_path)
+      if (   disk_control->cb.get_image_index
+          && disk_control->cb.get_image_path)
       {
-         bool image_path_valid    = false;
-         unsigned new_image_index = 0;
-         char new_image_path[PATH_MAX_LENGTH];
-
-         new_image_path[0] = '\0';
-
+         char new_image_path[PATH_MAX_LENGTH] = {0};
          /* Get current image index + path */
-         new_image_index  = disk_control->cb.get_image_index();
-         image_path_valid = disk_control->cb.get_image_path(
+         unsigned new_image_index = disk_control->cb.get_image_index();
+         bool image_path_valid    = disk_control->cb.get_image_path(
                new_image_index, new_image_path, sizeof(new_image_path));
 
          if (image_path_valid)
@@ -410,10 +481,14 @@ bool disk_control_set_index(
       }
    }
 
-   return !error;
+   return !err;
 }
 
-/* Increments selected disk index */
+/**
+ * disk_control_set_index_next:
+ *
+ * Increments selected disk index
+ **/
 bool disk_control_set_index_next(
       disk_control_interface_t *disk_control,
       bool verbosity)
@@ -425,12 +500,13 @@ bool disk_control_set_index_next(
    if (!disk_control)
       return false;
 
-   if (!disk_control->cb.get_num_images ||
-       !disk_control->cb.get_image_index)
+   if (   !disk_control->cb.get_num_images
+       || !disk_control->cb.get_image_index)
       return false;
 
    num_images  = disk_control->cb.get_num_images();
    image_index = disk_control->cb.get_image_index();
+
    /* Would seem more sensible to check (num_images > 1)
     * here, but seems we need to be able to cycle the
     * same image for legacy reasons... */
@@ -438,7 +514,7 @@ bool disk_control_set_index_next(
 
    if (!disk_next_enable)
    {
-      RARCH_ERR("%s.\n", msg_hash_to_str(MSG_GOT_INVALID_DISK_INDEX));
+      RARCH_ERR("[Disc] %s\n", msg_hash_to_str(MSG_GOT_INVALID_DISK_INDEX));
       return false;
    }
 
@@ -448,7 +524,11 @@ bool disk_control_set_index_next(
    return disk_control_set_index(disk_control, image_index, verbosity);
 }
 
-/* Decrements selected disk index */
+/**
+ * disk_control_set_index_prev:
+ *
+ * Decrements selected disk index
+ **/
 bool disk_control_set_index_prev(
       disk_control_interface_t *disk_control,
       bool verbosity)
@@ -460,12 +540,12 @@ bool disk_control_set_index_prev(
    if (!disk_control)
       return false;
 
-   if (!disk_control->cb.get_num_images ||
-       !disk_control->cb.get_image_index)
+   if (   !disk_control->cb.get_num_images
+       || !disk_control->cb.get_image_index)
       return false;
 
-   num_images  = disk_control->cb.get_num_images();
-   image_index = disk_control->cb.get_image_index();
+   num_images       = disk_control->cb.get_num_images();
+   image_index      = disk_control->cb.get_image_index();
    /* Would seem more sensible to check (num_images > 1)
     * here, but seems we need to be able to cycle the
     * same image for legacy reasons... */
@@ -473,7 +553,7 @@ bool disk_control_set_index_prev(
 
    if (!disk_prev_enable)
    {
-      RARCH_ERR("%s.\n", msg_hash_to_str(MSG_GOT_INVALID_DISK_INDEX));
+      RARCH_ERR("[Disc] %s\n", msg_hash_to_str(MSG_GOT_INVALID_DISK_INDEX));
       return false;
    }
 
@@ -483,18 +563,22 @@ bool disk_control_set_index_prev(
    return disk_control_set_index(disk_control, image_index, verbosity);
 }
 
-/* Appends specified image file to disk image list */
+/**
+ * disk_control_append_image:
+ *
+ * Appends specified image file to disk image list
+ **/
 bool disk_control_append_image(
       disk_control_interface_t *disk_control,
       const char *image_path)
 {
+   size_t _len;
+   bool initial_disk_ejected   = false;
    unsigned initial_index      = 0;
    unsigned new_index          = 0;
    const char *image_filename  = NULL;
    struct retro_game_info info = {0};
    char msg[128];
-
-   msg[0] = '\0';
 
    /* Sanity check. If any of these fail then a
     * frontend error has occurred - we will not
@@ -502,11 +586,11 @@ bool disk_control_append_image(
    if (!disk_control)
       return false;
 
-   if (!disk_control->cb.get_image_index ||
-       !disk_control->cb.get_num_images ||
-       !disk_control->cb.add_image_index ||
-       !disk_control->cb.replace_image_index ||
-       !disk_control->cb.get_eject_state)
+   if (   !disk_control->cb.get_image_index
+       || !disk_control->cb.get_num_images
+       || !disk_control->cb.add_image_index
+       || !disk_control->cb.replace_image_index
+       || !disk_control->cb.get_eject_state)
       return false;
 
    if (string_is_empty(image_path))
@@ -517,19 +601,22 @@ bool disk_control_append_image(
    if (string_is_empty(image_filename))
       return false;
 
-   /* Cache initial image index */
-   initial_index = disk_control->cb.get_image_index();
+   /* Get initial disk eject state */
+   initial_disk_ejected = disk_control_get_eject_state(disk_control);
 
-   /* Eject disk */
-   if (!disk_control_set_eject_state(disk_control, true, false))
+   /* Cache initial image index */
+   initial_index        = disk_control->cb.get_image_index();
+
+   /* If tray is currently closed, eject disk */
+   if (!initial_disk_ejected &&
+       !disk_control_set_eject_state(disk_control, true, false))
       goto error;
 
    /* Append image */
    if (!disk_control->cb.add_image_index())
       goto error;
 
-   new_index = disk_control->cb.get_num_images();
-   if (new_index < 1)
+   if ((new_index = disk_control->cb.get_num_images()) < 1)
       goto error;
    new_index--;
 
@@ -541,22 +628,24 @@ bool disk_control_append_image(
    if (!disk_control_set_index(disk_control, new_index, false))
       goto error;
 
-   /* Insert disk */
-   if (!disk_control_set_eject_state(disk_control, false, false))
+   /* If tray was initially closed, insert disk
+    * (i.e. leave system in the state we found it) */
+   if (   !initial_disk_ejected
+       && !disk_control_set_eject_state(disk_control, false, false))
       goto error;
 
    /* Display log */
-   snprintf(
-         msg, sizeof(msg), "%s: %s",
-         msg_hash_to_str(MSG_APPENDED_DISK), image_filename);
+   _len        = strlcpy(msg, msg_hash_to_str(MSG_APPENDED_DISK), sizeof(msg) - 3);
+   msg[  _len] = ':';
+   msg[++_len] = ' ';
+   msg[++_len] = '\0';
+   _len += strlcpy(msg + _len, image_filename, sizeof(msg) - _len);
 
-   RARCH_LOG("%s\n", msg);
+   RARCH_LOG("[Disc] %s\n", msg);
    /* This message should always be displayed, since
     * the menu itself does not provide sufficient
     * visual feedback */
-   runloop_msg_queue_push(
-         msg, 0, 120,
-         true, NULL,
+   runloop_msg_queue_push(msg, _len, 0, 120, true, NULL,
          MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
 
    return true;
@@ -572,16 +661,18 @@ error:
    if (!disk_control->cb.get_eject_state())
       disk_control_set_eject_state(disk_control, true, false);
    disk_control_set_index(disk_control, initial_index, false);
-   disk_control_set_eject_state(disk_control, false, false);
+   if (!initial_disk_ejected)
+      disk_control_set_eject_state(disk_control, false, false);
 
-   snprintf(
-         msg, sizeof(msg), "%s: %s",
-         msg_hash_to_str(MSG_FAILED_TO_APPEND_DISK), image_filename);
+   _len        = strlcpy(msg,
+         msg_hash_to_str(MSG_FAILED_TO_APPEND_DISK), sizeof(msg) - 3);
+   msg[  _len] = ':';
+   msg[++_len] = ' ';
+   msg[++_len] = '\0';
+   _len += strlcpy(msg + _len, image_filename, sizeof(msg) - _len);
 
-   runloop_msg_queue_push(
-         msg, 0, 180,
-         true, NULL,
-         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+   runloop_msg_queue_push(msg, _len, 2, 180, true, NULL,
+         MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_WARNING);
 
    return false;
 }
@@ -590,14 +681,18 @@ error:
 /* 'Initial index' functions */
 /*****************************/
 
-/* Attempts to set current core's initial disk index.
+/**
+ * disk_control_set_initial_index:
+ *
+ * Attempts to set current core's initial disk index.
  * > disk_control->record_enabled will be set to
  *   'false' if core does not support initial
  *   index functionality
  * > disk_control->index_record will be loaded
  *   from file (if an existing record is found)
  * NOTE: Must be called immediately before
- * loading content */
+ * loading content
+ **/
 bool disk_control_set_initial_index(
       disk_control_interface_t *disk_control,
       const char *content_path,
@@ -610,10 +705,10 @@ bool disk_control_set_initial_index(
       goto error;
 
    /* Check that 'initial index' functionality is enabled */
-   if (!disk_control->cb.set_initial_image ||
-       !disk_control->cb.get_num_images ||
-       !disk_control->cb.get_image_index ||
-       !disk_control->cb.get_image_path)
+   if (   !disk_control->cb.set_initial_image
+       || !disk_control->cb.get_num_images
+       || !disk_control->cb.get_image_index
+       || !disk_control->cb.get_image_path)
       goto error;
 
    /* Attempt to initialise disk index record (reading
@@ -624,10 +719,10 @@ bool disk_control_set_initial_index(
 
    /* If record is enabled and initial index is *not*
     * zero, notify current core */
-   if (disk_control->record_enabled &&
-       (disk_control->index_record.image_index != 0))
+   if (    disk_control->record_enabled
+       && (disk_control->index_record.image_index != 0))
    {
-      if (!disk_control->cb.set_initial_image(
+      if ( !disk_control->cb.set_initial_image(
             disk_control->index_record.image_index,
             disk_control->index_record.image_path))
       {
@@ -636,7 +731,7 @@ bool disk_control_set_initial_index(
           * here may not matter (have to wait until
           * disk index is verified) */
          RARCH_ERR(
-               "Failed to set initial disk index: [%u] %s\n",
+               "[Disc] Failed to set initial disk index: #%u \"%s\".\n",
                disk_control->index_record.image_index,
                disk_control->index_record.image_path);
          return false;
@@ -650,13 +745,20 @@ error:
    return false;
 }
 
-/* Checks that initial index has been set correctly
+/**
+ * disk_control_verify_initial_index:
+ *
+ * Checks that initial index has been set correctly
  * and provides user notification.
  * > Sets disk_control->initial_num_images if
  *   if functionality is supported by core
  * NOTE: Must be called immediately after
- * loading content */
-bool disk_control_verify_initial_index(disk_control_interface_t *disk_control)
+ * loading content
+ **/
+bool disk_control_verify_initial_index(
+      disk_control_interface_t *disk_control,
+      bool verbosity,
+      bool enabled)
 {
    bool success         = false;
    unsigned image_index = 0;
@@ -668,14 +770,14 @@ bool disk_control_verify_initial_index(disk_control_interface_t *disk_control)
       return false;
 
    /* If index record is disabled, can return immediately */
-   if (!disk_control->record_enabled)
+   if (!disk_control->record_enabled && enabled)
       return false;
 
    /* Check that 'initial index' functionality is enabled */
-   if (!disk_control->cb.set_initial_image ||
-       !disk_control->cb.get_num_images ||
-       !disk_control->cb.get_image_index ||
-       !disk_control->cb.get_image_path)
+   if (   !disk_control->cb.set_initial_image
+       || !disk_control->cb.get_num_images
+       || !disk_control->cb.get_image_index
+       || !disk_control->cb.get_image_path)
       return false;
 
    /* Cache initial number of images
@@ -697,28 +799,32 @@ bool disk_control_verify_initial_index(disk_control_interface_t *disk_control)
        *   read here (since this corresponds to a
        *   'first run', where no existing disk index
        *   file was present) */
-      if ((image_index == disk_control->index_record.image_index) &&
-          (string_is_equal(image_path, disk_control->index_record.image_path) ||
-               ((disk_control->index_record.image_index == 0) &&
-                string_is_empty(disk_control->index_record.image_path))))
+      if (   (image_index == disk_control->index_record.image_index)
+          && (string_is_equal(image_path, disk_control->index_record.image_path)
+          ||   ((disk_control->index_record.image_index == 0)
+          &&  string_is_empty(disk_control->index_record.image_path))))
          success = true;
    }
 
    /* If current disk is incorrect, notify user */
-   if (!success)
+   if (!success && enabled)
    {
+      char _msg[128];
+      size_t _len = strlcpy(_msg,
+            msg_hash_to_str(MSG_FAILED_TO_SET_INITIAL_DISK), sizeof(_msg));
+
       RARCH_ERR(
-               "Failed to set initial disk index:\n> Expected [%u] %s\n> Detected [%u] %s\n",
+               "[Disc] Failed to set initial disc index. Expected"
+               " #%u \"%s\", Detected #%u \"%s\".\n",
                disk_control->index_record.image_index + 1,
                disk_control->index_record.image_path,
                image_index + 1,
                image_path);
 
-      runloop_msg_queue_push(
-            msg_hash_to_str(MSG_FAILED_TO_SET_INITIAL_DISK),
-            0, 60,
-            true, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      /* Ignore 'verbosity' setting - errors should
+       * always be displayed */
+      runloop_msg_queue_push(_msg, _len, 0, 60, true, NULL,
+            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_ERROR);
 
       /* Since a failure here typically means that the
        * original M3U content file has been altered,
@@ -729,6 +835,7 @@ bool disk_control_verify_initial_index(disk_control_interface_t *disk_control)
       disk_index_file_set(&disk_control->index_record, 0, NULL);
       disk_index_file_save(&disk_control->index_record);
    }
+
    /* If current disk is correct and recorded image
     * path is empty (i.e. first run), need to register
     * current image path */
@@ -741,34 +848,44 @@ bool disk_control_verify_initial_index(disk_control_interface_t *disk_control)
     * is available */
    if (disk_control->initial_num_images > 1)
    {
+      size_t _len;
       unsigned msg_duration = 0;
-      char msg[PATH_MAX_LENGTH];
+      char msg[128];
 
       msg[0] = '\0';
 
-      disk_control_get_index_set_msg(
+      _len = disk_control_get_index_set_msg(
             disk_control, disk_control->initial_num_images, image_index, true,
             &msg_duration, msg, sizeof(msg));
 
-      RARCH_LOG("%s\n", msg);
+      RARCH_LOG("[Disc] %s\n", msg);
 
       /* Note: Do not flush message queue here, since
        * it is likely other notifications will be
        * generated before setting the disk index, and
        * we do not want to 'overwrite' them */
-      runloop_msg_queue_push(
-            msg,
-            0, msg_duration,
-            false, NULL,
-            MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+      if (verbosity)
+         runloop_msg_queue_push(
+               msg, _len, 2, msg_duration, false, NULL,
+               MESSAGE_QUEUE_ICON_DEFAULT, MESSAGE_QUEUE_CATEGORY_INFO);
+
+#ifdef HAVE_CHEEVOS
+      if (image_index > 0)
+         rcheevos_change_disc(disk_control->index_record.image_path, true);
+#endif
    }
 
    return success;
 }
 
-/* Saves current disk index to file, if supported
- * by current core */
-bool disk_control_save_image_index(disk_control_interface_t *disk_control)
+/**
+ * disk_control_save_image_index:
+ *
+ * Saves current disk index to file, if supported
+ * by current core
+ **/
+bool disk_control_save_image_index(
+      disk_control_interface_t *disk_control)
 {
    if (!disk_control)
       return false;

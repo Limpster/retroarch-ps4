@@ -20,7 +20,7 @@
 #include <stdint.h>
 
 #include "switch_audio_compat.h"
-#include "../../retroarch.h"
+#include "../audio_driver.h"
 #include "../../verbosity.h"
 
 #ifdef HAVE_LIBNX
@@ -29,12 +29,10 @@
 #define BUFFER_COUNT 3
 #endif
 
-static const int sample_rate           = 48000;
-static const int max_num_samples       = sample_rate;
-static const int num_channels          = 2;
-#ifndef HAVE_LIBNX
-static const size_t sample_buffer_size = ((max_num_samples * num_channels * sizeof(uint16_t)) + 0xfff) & ~0xfff;
-#endif
+#define SAMPLE_RATE 48000
+#define NUM_CHANNELS 2
+
+#define SAMPLE_BUFFER_SIZE (((SAMPLE_RATE * NUM_CHANNELS * sizeof(uint16_t)) + 0xfff) & ~0xfff)
 
 typedef struct
 {
@@ -51,31 +49,33 @@ typedef struct
 #endif
 } switch_audio_t;
 
+#ifdef HAVE_LIBNX
 static uint32_t switch_audio_data_size(void)
 {
-#ifdef HAVE_LIBNX
-   static const int framerate = 1000 / 30;
-   static const int samplecount = (sample_rate / framerate);
-   return (samplecount * num_channels * sizeof(uint16_t));
-#else
-   return sample_buffer_size;
-#endif
+   static const int framerate    = 1000 / 30;
+   static const int sample_count = (SAMPLE_RATE / framerate);
+   return (sample_count * NUM_CHANNELS * sizeof(uint16_t));
 }
+#else
+static uint32_t switch_audio_data_size(void)
+{
+   return SAMPLE_BUFFER_SIZE;
+}
+#endif
 
 static size_t switch_audio_buffer_size(void *data)
 {
-   (void) data;
 #ifdef HAVE_LIBNX
    return (switch_audio_data_size() + 0xfff) & ~0xfff;
 #else
-   return sample_buffer_size;
+   return SAMPLE_BUFFER_SIZE;
 #endif
 }
 
-static ssize_t switch_audio_write(void *data, const void *buf, size_t size)
+static ssize_t switch_audio_write(void *data, const void *s, size_t len)
 {
-   size_t to_write     = size;
-	switch_audio_t *swa = (switch_audio_t*) data;
+   size_t _len = len;
+	switch_audio_t *swa = (switch_audio_t*)data;
 
    if (!swa)
       return -1;
@@ -85,7 +85,7 @@ static ssize_t switch_audio_write(void *data, const void *buf, size_t size)
       uint32_t num;
       if (switch_audio_ipc_output_get_released_buffer(swa, num) != 0)
       {
-         RARCH_LOG("Failed to get released buffer?\n");
+         RARCH_ERR("[Switch audio] Failed to get released buffer.\n");
          return -1;
       }
 
@@ -120,15 +120,15 @@ static ssize_t switch_audio_write(void *data, const void *buf, size_t size)
       swa->current_buffer->data_size = 0;
    }
 
-	if (to_write > switch_audio_buffer_size(NULL) - swa->current_buffer->data_size)
-		to_write = switch_audio_buffer_size(NULL) - swa->current_buffer->data_size;
+	if (_len > switch_audio_buffer_size(NULL) - swa->current_buffer->data_size)
+		_len = switch_audio_buffer_size(NULL) - swa->current_buffer->data_size;
 
-   #ifndef HAVE_LIBNX
-	memcpy(((uint8_t*) swa->current_buffer->sample_data) + swa->current_buffer->data_size, buf, to_write);
-   #else
-	memcpy(((uint8_t*) swa->current_buffer->buffer) + swa->current_buffer->data_size, buf, to_write);
-   #endif
-	swa->current_buffer->data_size   += to_write;
+#ifndef HAVE_LIBNX
+   memcpy(((uint8_t*) swa->current_buffer->sample_data) + swa->current_buffer->data_size, s, _len);
+#else
+   memcpy(((uint8_t*) swa->current_buffer->buffer) + swa->current_buffer->data_size, s, _len);
+#endif
+	swa->current_buffer->data_size   += _len;
 	swa->current_buffer->buffer_size  = switch_audio_buffer_size(NULL);
 
 	if (swa->current_buffer->data_size > (48000 * swa->latency) / 1000)
@@ -140,7 +140,7 @@ static ssize_t switch_audio_write(void *data, const void *buf, size_t size)
 
 	swa->last_append = svcGetSystemTick();
 
-	return to_write;
+	return _len;
 }
 
 static bool switch_audio_stop(void *data)
@@ -151,7 +151,6 @@ static bool switch_audio_stop(void *data)
 
    /* TODO/FIXME - fix libnx codepath */
 #ifndef HAVE_LIBNX
-
    if (!swa->is_paused)
 	   if (switch_audio_ipc_output_stop(swa) != 0)
 		   return false;
@@ -181,13 +180,14 @@ static bool switch_audio_start(void *data, bool is_shutdown)
 static bool switch_audio_alive(void *data)
 {
    switch_audio_t *swa = (switch_audio_t*) data;
-   if (!swa)
-      return false;
-   return !swa->is_paused;
+   return (swa && !swa->is_paused);
 }
 
 static void switch_audio_free(void *data)
 {
+#ifdef HAVE_LIBNX
+   int i;
+#endif
    switch_audio_t *swa = (switch_audio_t*) data;
 
    if (!swa)
@@ -198,8 +198,6 @@ static void switch_audio_free(void *data)
       audoutStopAudioOut();
 
    audoutExit();
-
-   int i;
    for (i = 0; i < BUFFER_COUNT; i++)
       free(swa->buffers[i].buffer);
 #else
@@ -209,11 +207,8 @@ static void switch_audio_free(void *data)
    free(swa);
 }
 
-static bool switch_audio_use_float(void *data)
-{
-	(void) data;
-	return false; /* force INT16 */
-}
+/* TODO/FIXME - implement float too? */
+static bool switch_audio_use_float(void *data) { return false; /* force INT16 */ }
 
 static size_t switch_audio_write_avail(void *data)
 {
@@ -239,8 +234,8 @@ static void *switch_audio_init(const char *device,
       unsigned *new_rate)
 {
    unsigned i;
-   char names[8][0x20];
 #ifndef HAVE_LIBNX
+   char names[8][0x20];
    uint32_t num_names  = 0;
 #endif
    switch_audio_t *swa = (switch_audio_t*) calloc(1, sizeof(*swa));
@@ -260,30 +255,30 @@ static void *switch_audio_init(const char *device,
 
    if (num_names != 1)
    {
-      RARCH_ERR("got back more than one AudioOut\n");
+      RARCH_ERR("[Switch audio] Got back more than one AudioOut.\n");
       goto fail_audio_ipc;
    }
 
    if (audio_ipc_open_output(names[0], &swa->output) != 0)
       goto fail_audio_ipc;
 
-   if (swa->output.sample_rate != sample_rate)
+   if (swa->output.sample_rate != SAMPLE_RATE)
    {
-      RARCH_ERR("expected sample rate of %d, got sample rate of %d\n",
-            sample_rate, swa->output.sample_rate);
+      RARCH_ERR("[Switch audio] Expected sample rate of %d, got sample rate of %d.\n",
+            SAMPLE_RATE, swa->output.sample_rate);
       goto fail_audio_output;
    }
 
-   if (swa->output.num_channels != num_channels)
+   if (swa->output.num_channels != NUM_CHANNELS)
    {
-      RARCH_ERR("expected %d channels, got %d\n", num_channels,
+      RARCH_ERR("[Switch audio] Expected %d channels, got %d.\n", NUM_CHANNELS,
             swa->output.num_channels);
       goto fail_audio_output;
    }
 
    if (swa->output.sample_format != PCM_INT16)
    {
-      RARCH_ERR("expected PCM_INT16, got %d\n", swa->output.sample_format);
+      RARCH_ERR("[Switch audio] Expected PCM_INT16, got %d.\n", swa->output.sample_format);
       goto fail_audio_output;
    }
 
@@ -308,7 +303,8 @@ static void *switch_audio_init(const char *device,
 #else
       swa->buffers[i].ptr         = &swa->buffers[i].sample_data;
       swa->buffers[i].unknown     = 0;
-      swa->buffers[i].sample_data = alloc_pages(sample_buffer_size, switch_audio_buffer_size(NULL), NULL);
+      swa->buffers[i].sample_data = alloc_pages(SAMPLE_BUFFER_SIZE,
+            switch_audio_buffer_size(NULL), NULL);
 
       if (!swa->buffers[i].sample_data)
 	      goto fail_audio_output;
@@ -331,7 +327,7 @@ static void *switch_audio_init(const char *device,
    swa->blocking       = block_frames;
    swa->is_paused      = true;
 
-   RARCH_LOG("[Audio]: Audio initialized\n");
+   RARCH_LOG("[Switch audio] Audio initialized.\n");
 
    return swa;
 

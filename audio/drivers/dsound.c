@@ -39,7 +39,7 @@
 #include <queues/fifo_queue.h>
 #include <string/stdstring.h>
 
-#include "../../retroarch.h"
+#include "../audio_driver.h"
 #include "../../verbosity.h"
 
 #ifdef _XBOX
@@ -52,6 +52,8 @@
 #pragma comment(lib, "dsound")
 #pragma comment(lib, "dxguid")
 #endif
+
+#define CHUNK_SIZE 256
 
 typedef struct dsound
 {
@@ -67,24 +69,13 @@ typedef struct dsound
 #else
    HANDLE thread;
 #endif
-
+   size_t fifo_bufsize;
    unsigned buffer_size;
 
    bool nonblock;
    bool is_paused;
    volatile bool thread_alive;
 } dsound_t;
-
-/* Forward declarations */
-static void *dsound_list_new(void *u);
-
-static INLINE unsigned write_avail(unsigned read_ptr,
-      unsigned write_ptr, unsigned buffer_size)
-{
-   return (read_ptr + buffer_size - write_ptr) % buffer_size;
-}
-
-#define CHUNK_SIZE 256
 
 struct audio_lock
 {
@@ -94,39 +85,94 @@ struct audio_lock
    DWORD size2;
 };
 
-static bool grab_region(dsound_t *ds, uint32_t write_ptr,
+static BOOL CALLBACK dsound_enumerate_cb(LPGUID guid,
+      LPCSTR desc, LPCSTR module, LPVOID context)
+{
+   union string_list_elem_attr attr;
+   struct string_list *list = (struct string_list*)context;
+
+   attr.i = 0;
+
+   string_list_append(list, desc, attr);
+
+   if (guid)
+   {
+      LPGUID guid_copy = (LPGUID)malloc(sizeof(GUID) * 1);
+
+      if (guid_copy)
+      {
+         int i;
+
+         guid_copy->Data1 = guid->Data1;
+         guid_copy->Data2 = guid->Data2;
+         guid_copy->Data3 = guid->Data3;
+         for (i = 0; i < 8; i++)
+            guid_copy->Data4[i] = guid->Data4[i];
+
+         list->elems[list->size - 1].userdata = guid_copy;
+      }
+   }
+
+   return TRUE;
+}
+
+static void *dsound_list_new(void *u)
+{
+   struct string_list *sl = string_list_new();
+
+   if (!sl)
+      return NULL;
+
+#ifndef _XBOX
+#ifdef UNICODE
+   DirectSoundEnumerate((LPDSENUMCALLBACKW)dsound_enumerate_cb, sl);
+#else
+   DirectSoundEnumerate((LPDSENUMCALLBACKA)dsound_enumerate_cb, sl);
+#endif
+#endif
+
+   return sl;
+}
+
+
+static INLINE unsigned _dsound_write_avail(unsigned read_ptr,
+      unsigned write_ptr, unsigned buffer_size)
+{
+   return (read_ptr + buffer_size - write_ptr) % buffer_size;
+}
+
+static bool dsound_grab_region(dsound_t *ds, uint32_t write_ptr,
       struct audio_lock *region, HRESULT res)
 {
    if (res == DSERR_BUFFERLOST)
    {
 #ifdef DEBUG
-      RARCH_WARN("[DirectSound error]: %s\n", "DSERR_BUFFERLOST");
+      RARCH_WARN("[DirectSound] %s.\n", "DSERR_BUFFERLOST");
 #endif
-      if ((res = IDirectSoundBuffer_Restore(ds->dsb)) != DS_OK)
-         return false;
-      if ((res = IDirectSoundBuffer_Lock(ds->dsb, write_ptr, CHUNK_SIZE,
-                  &region->chunk1, &region->size1, &region->chunk2, &region->size2, 0)) != DS_OK)
-         return false;
-      return true;
+      if ((IDirectSoundBuffer_Restore(ds->dsb)) == DS_OK)
+         if ((IDirectSoundBuffer_Lock(ds->dsb, write_ptr, CHUNK_SIZE,
+                     &region->chunk1, &region->size1, &region->chunk2, &region->size2, 0)) == DS_OK)
+            return true;
    }
-
 #ifdef DEBUG
-   switch (res)
+   else
    {
-      case DSERR_INVALIDCALL:
-         RARCH_WARN("[DirectSound error]: %s\n", "DSERR_INVALIDCALL");
-         break;
-      case DSERR_INVALIDPARAM:
-         RARCH_WARN("[DirectSound error]: %s\n", "DSERR_INVALIDPARAM");
-         break;
-      case DSERR_PRIOLEVELNEEDED:
-         RARCH_WARN("[DirectSound error]: %s\n", "DSERR_PRIOLEVELNEEDED");
-         break;
-      default:
-         break;
+      switch (res)
+      {
+         case DSERR_INVALIDCALL:
+            RARCH_WARN("[DirectSound] %s.\n", "DSERR_INVALIDCALL");
+            break;
+         case DSERR_INVALIDPARAM:
+            RARCH_WARN("[DirectSound] %s.\n", "DSERR_INVALIDPARAM");
+            break;
+         case DSERR_PRIOLEVELNEEDED:
+            RARCH_WARN("[DirectSound] %s.\n", "DSERR_PRIOLEVELNEEDED");
+            break;
+         default:
+            break;
+      }
    }
 #endif
-
    return false;
 }
 
@@ -136,8 +182,8 @@ static void dsound_thread(void *data)
 static DWORD CALLBACK dsound_thread(PVOID data)
 #endif
 {
-   DWORD write_ptr;
-   dsound_t *ds = (dsound_t*)data;
+   DWORD write_ptr = 0;
+   dsound_t *ds    = (dsound_t*)data;
 
    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
@@ -152,10 +198,10 @@ static DWORD CALLBACK dsound_thread(PVOID data)
       DWORD read_ptr, avail, fifo_avail;
 
       IDirectSoundBuffer_GetCurrentPosition(ds->dsb, &read_ptr, NULL);
-      avail = write_avail(read_ptr, write_ptr, ds->buffer_size);
+      avail = _dsound_write_avail(read_ptr, write_ptr, ds->buffer_size);
 
       EnterCriticalSection(&ds->crit);
-      fifo_avail = fifo_read_avail(ds->buffer);
+      fifo_avail = FIFO_READ_AVAIL(ds->buffer);
       LeaveCriticalSection(&ds->crit);
 
       if (avail < CHUNK_SIZE || ((fifo_avail < CHUNK_SIZE) && (avail < ds->buffer_size / 2)))
@@ -174,7 +220,7 @@ static DWORD CALLBACK dsound_thread(PVOID data)
       if ((res = IDirectSoundBuffer_Lock(ds->dsb, write_ptr, CHUNK_SIZE,
                   &region.chunk1, &region.size1, &region.chunk2, &region.size2, 0)) != DS_OK)
       {
-         if (!grab_region(ds, write_ptr, &region, res))
+         if (!dsound_grab_region(ds, write_ptr, &region, res))
          {
             ds->thread_alive = false;
             SetEvent(ds->event);
@@ -192,7 +238,6 @@ static DWORD CALLBACK dsound_thread(PVOID data)
       else
       {
          /* All is good. Pull from it and notify FIFO. */
-
          EnterCriticalSection(&ds->crit);
          if (region.chunk1)
             fifo_read(ds->buffer, region.chunk1, region.size1);
@@ -205,7 +250,7 @@ static DWORD CALLBACK dsound_thread(PVOID data)
 
       IDirectSoundBuffer_Unlock(ds->dsb, region.chunk1,
             region.size1, region.chunk2, region.size2);
-      write_ptr = (write_ptr + region.size1 + region.size2) 
+      write_ptr = (write_ptr + region.size1 + region.size2)
          % ds->buffer_size;
 
       if (is_pull)
@@ -237,11 +282,10 @@ static bool dsound_start_thread(dsound_t *ds)
    if (!ds->thread)
    {
       ds->thread_alive = true;
-
 #ifdef HAVE_THREADS
-      ds->thread       = sthread_create(dsound_thread, ds);
+      ds->thread = sthread_create(dsound_thread, ds);
 #else
-      ds->thread       = CreateThread(NULL, 0, dsound_thread, ds, 0, NULL);
+      ds->thread = CreateThread(NULL, 0, dsound_thread, ds, 0, NULL);
 #endif
       if (!ds->thread)
          return false;
@@ -303,72 +347,71 @@ static void dsound_free(void *data)
    free(ds);
 }
 
-static BOOL CALLBACK enumerate_cb(LPGUID guid, LPCSTR desc, LPCSTR module, LPVOID context)
+static void dsound_set_format(WAVEFORMATEX *wf,
+      bool float_fmt, unsigned channels, unsigned rate)
 {
-   union string_list_elem_attr attr;
-   struct string_list *list = (struct string_list*)context;
+   WORD wBitsPerSample   = float_fmt ? 32 : 16;
+   WORD nBlockAlign      = (channels * wBitsPerSample) / 8;
+   DWORD nAvgBytesPerSec = rate * nBlockAlign;
 
-   attr.i = 0;
+   if (float_fmt)
+      wf->wFormatTag     = WAVE_FORMAT_IEEE_FLOAT;
+   else
+      wf->wFormatTag     = WAVE_FORMAT_PCM;
 
-   string_list_append(list, desc, attr);
+   wf->nChannels         = channels;
+   wf->nSamplesPerSec    = rate;
+   wf->nAvgBytesPerSec   = nAvgBytesPerSec;
+   wf->nBlockAlign       = nBlockAlign;
+   wf->wBitsPerSample    = wBitsPerSample;
 
-   if (guid)
-   {
-      unsigned i;
-      LPGUID guid_copy = (LPGUID)malloc(sizeof(GUID) * 1);
-      guid_copy->Data1 = guid->Data1;
-      guid_copy->Data2 = guid->Data2;
-      guid_copy->Data3 = guid->Data3;
-      for (i = 0; i < 8; i++)
-         guid_copy->Data4[i] = guid->Data4[i];
-
-      list->elems[list->size-1].userdata = guid_copy;
-   }
-
-   return TRUE;
+   wf->cbSize            = 0;
 }
 
-static void dsound_set_wavefmt(WAVEFORMATEX *wfx,
-      unsigned channels, unsigned samplerate)
+static const char *dsound_wave_format_name(const WAVEFORMATEX *format)
 {
-   wfx->wFormatTag        = WAVE_FORMAT_PCM;
-   wfx->nBlockAlign       = channels * sizeof(int16_t);
-   wfx->wBitsPerSample    = 16;
+   switch (format->wFormatTag)
+   {
+      case WAVE_FORMAT_PCM:
+         return "WAVE_FORMAT_PCM";
+      case WAVE_FORMAT_IEEE_FLOAT:
+         return "WAVE_FORMAT_IEEE_FLOAT";
+      default:
+         break;
+   }
 
-   wfx->nChannels         = channels;
-   wfx->nSamplesPerSec    = samplerate;
-   wfx->nAvgBytesPerSec   = wfx->nSamplesPerSec * wfx->nBlockAlign;
-   wfx->cbSize            = 0;
+   return "<unknown>";
 }
 
 static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
-      unsigned block_frames,
-      unsigned *new_rate)
+      unsigned block_frames, unsigned *new_rate)
 {
-   LPGUID selected_device   = NULL;
-   WAVEFORMATEX wfx         = {0};
-   DSBUFFERDESC bufdesc     = {0};
-   int32_t idx_found        = -1;
-   struct string_list *list = (struct string_list*)dsound_list_new(NULL);
-   dsound_t          *ds    = (dsound_t*)calloc(1, sizeof(*ds));
+   LPGUID selected_device = NULL;
+   WAVEFORMATEX wf        = {0};
+   DSBUFFERDESC bufdesc   = {0};
+   dsound_t *ds           = (dsound_t*)calloc(1, sizeof(*ds));
 
    if (!ds)
-      goto error;
+      return NULL;
 
    InitializeCriticalSection(&ds->crit);
 
    if (dev)
    {
+      struct string_list *list = (struct string_list*)dsound_list_new(NULL);
+
        /* Search for device name first */
       if (list && list->elems)
       {
+         int32_t idx_found = -1;
          if (list->elems)
          {
-            unsigned i;
+            size_t i;
             for (i = 0; i < list->size; i++)
             {
                if (string_is_equal(dev, list->elems[i].data))
                {
+                  RARCH_DBG("[DirectSound] Found device #%d: \"%s\".\n", i, list->elems[i].data);
                   idx_found       = i;
                   selected_device = (LPGUID)list->elems[idx_found].userdata;
                   break;
@@ -380,19 +423,21 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
             if (idx_found == -1 && isdigit(dev[0]))
             {
                idx_found = strtoul(dev, NULL, 0);
-               RARCH_LOG("[DirectSound]: Fallback, device index is a single number index instead: %d.\n", idx_found);
+               RARCH_LOG("[DirectSound] Fallback, device index is a single number index instead: %d.\n", idx_found);
 
                if (idx_found != -1)
                {
                   if (idx_found < (int32_t)list->size)
                   {
-                     RARCH_LOG("[DirectSound]: Corresponding name: %s\n", list->elems[idx_found].data);
+                     RARCH_LOG("[DirectSound] Corresponding name: %s.\n", list->elems[idx_found].data);
                      selected_device = (LPGUID)list->elems[idx_found].userdata;
                   }
                }
             }
          }
       }
+
+      string_list_free(list);
    }
 
    if (DirectSoundCreate(selected_device, &ds->ds, NULL) != DS_OK)
@@ -403,16 +448,22 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
       goto error;
 #endif
 
-   dsound_set_wavefmt(&wfx, 2, rate);
+   dsound_set_format(&wf, false, 2, rate);
+   RARCH_DBG("[DirectSound] Requesting %u-bit %u-channel client with %s samples at %uHz %ums.\n",
+         wf.wBitsPerSample,
+         wf.nChannels,
+         dsound_wave_format_name(&wf),
+         wf.nSamplesPerSec,
+         latency);
 
-   ds->buffer_size       = (latency * wfx.nAvgBytesPerSec) / 1000;
+   ds->buffer_size       = (latency * wf.nAvgBytesPerSec) / 1000;
    ds->buffer_size      /= CHUNK_SIZE;
    ds->buffer_size      *= CHUNK_SIZE;
    if (ds->buffer_size < 4 * CHUNK_SIZE)
       ds->buffer_size    = 4 * CHUNK_SIZE;
 
-   RARCH_LOG("[DirectSound]: Setting buffer size of %u bytes\n", ds->buffer_size);
-   RARCH_LOG("[DirectSound]: Latency = %u ms\n", (unsigned)((1000 * ds->buffer_size) / wfx.nAvgBytesPerSec));
+   RARCH_LOG("[DirectSound] Setting buffer size of %u bytes.\n", ds->buffer_size);
+   RARCH_LOG("[DirectSound] Latency = %u ms.\n", (unsigned)((1000 * ds->buffer_size) / wf.nAvgBytesPerSec));
 
    bufdesc.dwSize        = sizeof(DSBUFFERDESC);
    bufdesc.dwFlags       = 0;
@@ -420,13 +471,14 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
    bufdesc.dwFlags       = DSBCAPS_GETCURRENTPOSITION2 | DSBCAPS_GLOBALFOCUS;
 #endif
    bufdesc.dwBufferBytes = ds->buffer_size;
-   bufdesc.lpwfxFormat   = &wfx;
+   bufdesc.lpwfxFormat   = &wf;
 
    ds->event = CreateEvent(NULL, false, false, NULL);
    if (!ds->event)
       goto error;
 
-   ds->buffer = fifo_new(4 * 1024);
+   ds->fifo_bufsize = 4 * 1024;
+   ds->buffer = fifo_new(ds->fifo_bufsize);
    if (!ds->buffer)
       goto error;
 
@@ -438,19 +490,12 @@ static void *dsound_init(const char *dev, unsigned rate, unsigned latency,
 
    dsound_clear_buffer(ds);
 
-   if (IDirectSoundBuffer_Play(ds->dsb, 0, 0, DSBPLAY_LOOPING) != DS_OK)
-      goto error;
-
-   if (!dsound_start_thread(ds))
-      goto error;
-
-   string_list_free(list);
-   return ds;
+   if (IDirectSoundBuffer_Play(ds->dsb, 0, 0, DSBPLAY_LOOPING) == DS_OK)
+      if (dsound_start_thread(ds))
+         return ds;
 
 error:
    RARCH_ERR("[DirectSound] Error occurred in init.\n");
-   if (list)
-      string_list_free(list);
    dsound_free(ds);
    return NULL;
 }
@@ -458,11 +503,9 @@ error:
 static bool dsound_stop(void *data)
 {
    dsound_t *ds = (dsound_t*)data;
-
    dsound_stop_thread(ds);
    ds->is_paused = (IDirectSoundBuffer_Stop(ds->dsb) == DS_OK) ? true : false;
-
-   return (ds->is_paused) ? true : false;
+   return ds->is_paused;
 }
 
 static bool dsound_start(void *data, bool is_shutdown)
@@ -476,16 +519,13 @@ static bool dsound_start(void *data, bool is_shutdown)
 
    ds->is_paused = (IDirectSoundBuffer_Play(
             ds->dsb, 0, 0, DSBPLAY_LOOPING) == DS_OK) ? false : true;
-   return (ds->is_paused) ? false : true;
+   return !ds->is_paused;
 }
 
 static bool dsound_alive(void *data)
 {
    dsound_t *ds = (dsound_t*)data;
-
-   if (!ds)
-      return false;
-   return !ds->is_paused;
+   return ds && !ds->is_paused;
 }
 
 static void dsound_set_nonblock_state(void *data, bool state)
@@ -495,9 +535,9 @@ static void dsound_set_nonblock_state(void *data, bool state)
       ds->nonblock = state;
 }
 
-static ssize_t dsound_write(void *data, const void *buf_, size_t size)
+static ssize_t dsound_write(void *data, const void *buf_, size_t len)
 {
-   size_t     written = 0;
+   size_t _len = 0;
    dsound_t       *ds = (dsound_t*)data;
    const uint8_t *buf = (const uint8_t*)buf_;
 
@@ -506,50 +546,48 @@ static ssize_t dsound_write(void *data, const void *buf_, size_t size)
 
    if (ds->nonblock)
    {
-      if (size > 0)
+      if (len > 0)
       {
          size_t avail;
 
          EnterCriticalSection(&ds->crit);
-         avail = fifo_write_avail(ds->buffer);
-         if (avail > size)
-            avail = size;
+         avail = FIFO_WRITE_AVAIL(ds->buffer);
+         if (avail > len)
+            avail = len;
 
          fifo_write(ds->buffer, buf, avail);
          LeaveCriticalSection(&ds->crit);
 
-         buf     += avail;
-         size    -= avail;
-         written += avail;
+         _len += avail;
       }
    }
    else
    {
-      while (size > 0)
+      while (len > 0)
       {
          size_t avail;
 
          EnterCriticalSection(&ds->crit);
-         avail = fifo_write_avail(ds->buffer);
-         if (avail > size)
-            avail = size;
+         avail = FIFO_WRITE_AVAIL(ds->buffer);
+         if (avail > len)
+            avail = len;
 
          fifo_write(ds->buffer, buf, avail);
          LeaveCriticalSection(&ds->crit);
 
-         buf     += avail;
-         size    -= avail;
-         written += avail;
+         buf  += avail;
+         _len += avail;
+         len  -= avail;
 
          if (!ds->thread_alive)
             break;
 
-         if (avail == 0)
-            WaitForSingleObject(ds->event, INFINITE);
+         if (avail == 0 && !(WaitForSingleObject(ds->event, 50) == WAIT_OBJECT_0))
+            return -1;
       }
    }
 
-   return written;
+   return _len;
 }
 
 static size_t dsound_write_avail(void *data)
@@ -558,39 +596,19 @@ static size_t dsound_write_avail(void *data)
    dsound_t *ds = (dsound_t*)data;
 
    EnterCriticalSection(&ds->crit);
-   avail = fifo_write_avail(ds->buffer);
+   avail = FIFO_WRITE_AVAIL(ds->buffer);
    LeaveCriticalSection(&ds->crit);
    return avail;
 }
 
 static size_t dsound_buffer_size(void *data)
 {
-   return 4 * 1024;
+   dsound_t *ds = (dsound_t*)data;
+   return ds->fifo_bufsize;
 }
 
-static bool dsound_use_float(void *data)
-{
-   (void)data;
-   return false;
-}
-
-static void *dsound_list_new(void *u)
-{
-   struct string_list *sl          = string_list_new();
-
-   if (!sl)
-      return NULL;
-
-#ifndef _XBOX
-#ifdef UNICODE
-   DirectSoundEnumerate((LPDSENUMCALLBACKW)enumerate_cb, sl);
-#else
-   DirectSoundEnumerate((LPDSENUMCALLBACKA)enumerate_cb, sl);
-#endif
-#endif
-
-   return sl;
-}
+/* TODO/FIXME - implement? */
+static bool dsound_use_float(void *data) { return false; }
 
 static void dsound_device_list_free(void *u, void *slp)
 {

@@ -18,9 +18,9 @@
 
 /* Win32/WGL context. */
 
-/* necessary for mingw32 multimon defines: */
+/* Necessary for mingw32 multimon defines: */
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0500 //_WIN32_WINNT_WIN2K
+#define _WIN32_WINNT 0x0500 /* _WIN32_WINNT_WIN2K */
 #endif
 
 #include <tchar.h>
@@ -29,6 +29,7 @@
 #include <string.h>
 #include <math.h>
 
+#define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <commdlg.h>
 
@@ -54,19 +55,44 @@
 #endif
 #endif
 
-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES)
+#ifdef __WINRT__
+#include <GL/gl.h>
+
+#if !defined(_GDI32_)
+#define WINGDIAPI_UWP __declspec(dllimport)
+#else
+#define WINGDIAPI_UWP __declspec(dllexport)
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Undeclared APIs exported by libgallium on UWP
+ */
+
+WINGDIAPI_UWP HGLRC WINAPI wglCreateContext(HDC);
+WINGDIAPI_UWP BOOL  WINAPI wglDeleteContext(HGLRC);
+WINGDIAPI_UWP BOOL  WINAPI wglMakeCurrent(HDC, HGLRC);
+WINGDIAPI_UWP BOOL APIENTRY wglSwapBuffers(HDC hdc);
+WINGDIAPI_UWP PROC APIENTRY wglGetProcAddress(LPCSTR lpszProc);
+WINGDIAPI_UWP BOOL APIENTRY wglShareLists(
+   HGLRC unnamedParam1,
+   HGLRC unnamedParam2
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
+
+#if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
 #include "../common/gl_common.h"
-#elif defined(HAVE_OPENGL_CORE)
-#include "../common/gl_core_common.h"
-#elif defined(HAVE_OPENGL1)
-#include "../common/gl1_common.h"
 #endif
 
-#ifdef HAVE_VULKAN
-#include "../common/vulkan_common.h"
-#endif
-
-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE) || defined(HAVE_VULKAN)
+#if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)
 #ifndef WGL_CONTEXT_MAJOR_VERSION_ARB
 #define WGL_CONTEXT_MAJOR_VERSION_ARB 0x2091
 #endif
@@ -92,36 +118,37 @@
 #endif
 #endif
 
-static void gfx_ctx_wgl_destroy(void *data);
+/* Forward declarations */
+LRESULT CALLBACK wnd_proc_wgl_common(HWND hwnd, UINT message,
+      WPARAM wparam, LPARAM lparam);
+LRESULT CALLBACK wnd_proc_wgl_dinput(HWND hwnd, UINT message,
+      WPARAM wparam, LPARAM lparam);
+LRESULT CALLBACK wnd_proc_wgl_winraw(HWND hwnd, UINT message,
+      WPARAM wparam, LPARAM lparam);
 
-#if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)
-typedef HGLRC (APIENTRY *wglCreateContextAttribsProc)(HDC, HGLRC, const int*);
-static wglCreateContextAttribsProc pcreate_context;
-#endif
 static BOOL (APIENTRY *p_swap_interval)(int);
 
+enum wgl_flags
+{
+   WGL_FLAG_USE_HW_CTX         = (1 << 0),
+   WGL_FLAG_CORE_HW_CTX_ENABLE = (1 << 1),
+   WGL_FLAG_ADAPTIVE_VSYNC     = (1 << 2)
+};
+
+/* TODO/FIXME - static globals */
 static HGLRC win32_hrc;
 static HGLRC win32_hw_hrc;
 static HDC   win32_hdc;
-static bool  win32_use_hw_ctx             = false;
-static bool  win32_core_hw_context_enable = false;
-static bool  wgl_adaptive_vsync           = false;
-
-#ifdef HAVE_VULKAN
-static gfx_ctx_vulkan_data_t win32_vk;
-#endif
+static uint8_t wgl_flags;
 #ifdef HAVE_EGL
 static egl_ctx_data_t win32_egl;
 #endif
-
 static void             *dinput_wgl       = NULL;
-
 static unsigned         win32_major       = 0;
 static unsigned         win32_minor       = 0;
 static int              win32_interval    = 0;
-static enum gfx_ctx_api win32_api         = GFX_CTX_NONE;
-
-#ifdef HAVE_DYNAMIC
+enum gfx_ctx_api win32_api                = GFX_CTX_NONE;
+#ifdef HAVE_DYLIB
 static dylib_t          dll_handle        = NULL; /* Handle to OpenGL32.dll/libGLESv2.dll */
 #endif
 
@@ -130,24 +157,20 @@ typedef struct gfx_ctx_cgl_data
    void *empty;
 } gfx_ctx_wgl_data_t;
 
+/* FORWARD DECLARATIONS */
+void win32_get_video_size(void *data, unsigned *width, unsigned *height);
+
 static gfx_ctx_proc_t gfx_ctx_wgl_get_proc_address(const char *symbol)
 {
-   switch (win32_api)
-   {
-      case GFX_CTX_OPENGL_API:
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
-         {
-            gfx_ctx_proc_t func = (gfx_ctx_proc_t)wglGetProcAddress(symbol);
-            if (func)
-               return func;
-         }
-#endif
-         break;
-      default:
-         break;
+   if (win32_api == GFX_CTX_OPENGL_API)
+   {
+      gfx_ctx_proc_t func = (gfx_ctx_proc_t)wglGetProcAddress(symbol);
+      if (func)
+         return func;
    }
-
-#ifdef HAVE_DYNAMIC
+#endif
+#ifdef HAVE_DYLIB
    return (gfx_ctx_proc_t)GetProcAddress((HINSTANCE)dll_handle, symbol);
 #else
    return NULL;
@@ -155,92 +178,101 @@ static gfx_ctx_proc_t gfx_ctx_wgl_get_proc_address(const char *symbol)
 }
 
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
-static bool wgl_has_extension(const char *extension, const char *extensions)
+static bool wgl_has_extension(const char *ext, const char *exts)
 {
-   const char *start      = NULL;
-   const char *terminator = NULL;
-   const char      *where = strchr(extension, ' ');
+   const char *where = strchr(ext, ' ');
 
-   if (where || *extension == '\0')
+   if (where || *ext == '\0')
       return false;
 
-   if (!extensions)
-      return false;
-
-   start = extensions;
-
-   for (;;)
+   if (exts)
    {
-      where = strstr(start, extension);
-      if (!where)
-         break;
+      const char *terminator = NULL;
+      const char *start      = exts;
 
-      terminator = where + strlen(extension);
-      if (where == start || *(where - 1) == ' ')
-         if (*terminator == ' ' || *terminator == '\0')
-            return true;
+      for (;;)
+      {
+         if (!(where = strstr(start, ext)))
+            break;
 
-      start = terminator;
+         terminator = where + strlen(ext);
+         if (where == start || *(where - 1) == ' ')
+            if (*terminator == ' ' || *terminator == '\0')
+               return true;
+
+         start = terminator;
+      }
    }
    return false;
 }
 
-static void create_gl_context(HWND hwnd, bool *quit)
+void create_gl_context(HWND hwnd, bool *quit)
 {
    struct retro_hw_render_callback *hwr = video_driver_get_hw_context();
-   bool debug                           = hwr->debug_context;
    bool core_context                    = (win32_major * 1000 + win32_minor) >= 3001;
+#ifdef GL_DEBUG
+   bool debug                           = true;
+#else
+   bool debug                           = hwr->debug_context;
+#endif
+
+#ifdef __WINRT__
+   win32_hdc                            = (HDC)(hwnd);
+#else
    win32_hdc                            = GetDC(hwnd);
+#endif
 
    win32_setup_pixel_format(win32_hdc, true);
 
-#ifdef GL_DEBUG
-   debug = true;
-#endif
-
    if (win32_hrc)
    {
-      RARCH_LOG("[WGL]: Using cached GL context.\n");
-      video_driver_set_video_cache_context_ack();
+      video_state_get_ptr()->flags |= VIDEO_FLAG_CACHE_CONTEXT_ACK;
+      RARCH_LOG("[WGL] Using cached GL context.\n");
    }
    else
    {
-      win32_hrc = wglCreateContext(win32_hdc);
-
+      win32_hrc         = wglCreateContext(win32_hdc);
       /* We'll create shared context later if not. */
       if (win32_hrc && !core_context && !debug)
       {
-         win32_hw_hrc = wglCreateContext(win32_hdc);
+         win32_hw_hrc   = wglCreateContext(win32_hdc);
          if (win32_hw_hrc)
          {
             if (!wglShareLists(win32_hrc, win32_hw_hrc))
             {
-               RARCH_LOG("[WGL]: Failed to share contexts.\n");
-               *quit = true;
+               RARCH_LOG("[WGL] Failed to share contexts.\n");
+               *quit    = true;
             }
          }
          else
-            *quit = true;
+            *quit       = true;
       }
    }
 
    if (win32_hrc)
    {
       if (wglMakeCurrent(win32_hdc, win32_hrc))
-         g_win32_inited = true;
+         g_win32_flags |= WIN32_CMN_FLAG_INITED;
       else
          *quit          = true;
    }
    else
    {
-      *quit        = true;
+      *quit             = true;
       return;
    }
 
    if (core_context || debug)
    {
-      int attribs[16] = {0};
+      unsigned i;
+      int attribs[16];
       int *aptr = attribs;
+      typedef HGLRC (APIENTRY *wglCreateContextAttribsProc)
+         (HDC, HGLRC, const int*);
+      static wglCreateContextAttribsProc pcreate_context;
+
+      for (i = 0; i < 16; i++)
+         attribs[i] = 0;
 
       if (core_context)
       {
@@ -269,29 +301,30 @@ static void create_gl_context(HWND hwnd, bool *quit)
       *aptr = 0;
 
       if (!pcreate_context)
-         pcreate_context = (wglCreateContextAttribsProc)gfx_ctx_wgl_get_proc_address("wglCreateContextAttribsARB");
+         pcreate_context = (wglCreateContextAttribsProc)
+            gfx_ctx_wgl_get_proc_address("wglCreateContextAttribsARB");
 
-      /* In order to support the core info "required_hw_api" field correctly, we should try to init the highest available
-       * version GL context possible. This means trying successively lower versions until it works, because GL has
-       * no facility for determining the highest possible supported version.
+      /* In order to support the core info "required_hw_api"
+       * field correctly, we should try to init the highest available
+       * version GL context possible. This means trying successively
+       * lower versions until it works, because GL has
+       * no facility for determining the highest possible
+       * supported version.
        */
       if (pcreate_context)
       {
          int i;
          int gl_versions[][2] = {{4, 6}, {4, 5}, {4, 4}, {4, 3}, {4, 2}, {4, 1}, {4, 0}, {3, 3}, {3, 2}, {3, 1}, {3, 0}};
-         int gl_version_rows = ARRAY_SIZE(gl_versions);
-         int (*versions)[2];
-         int version_rows = 0;
-         HGLRC context = NULL;
+         int gl_version_rows  = ARRAY_SIZE(gl_versions);
+         HGLRC context        = NULL;
+         int version_rows     = gl_version_rows;
+         int (*versions)[2]   = gl_versions;
 
-         versions = gl_versions;
-         version_rows = gl_version_rows;
-
-         /* only try higher versions when core_context is true */
+         /* Only try higher versions when core_context is true */
          if (!core_context)
             version_rows = 1;
 
-         /* try versions from highest down to requested version */
+         /* Try versions from highest down to requested version */
          for (i = 0; i < version_rows; i++)
          {
             if (core_context)
@@ -314,53 +347,57 @@ static void create_gl_context(HWND hwnd, bool *quit)
                   break;
                }
 
-               if (win32_use_hw_ctx)
+               if (wgl_flags & WGL_FLAG_USE_HW_CTX)
                {
                   win32_hw_hrc = pcreate_context(win32_hdc, context, attribs);
 
                   if (!win32_hw_hrc)
                   {
-                     RARCH_ERR("[WGL]: Failed to create shared context.\n");
+                     RARCH_ERR("[WGL] Failed to create shared context.\n");
                      *quit = true;
                      break;
                   }
                }
 
-               /* found a suitable version that is high enough, we can stop now */
+               /* Found a suitable version that is high enough, we can stop now */
                break;
             }
-            else if (versions[i][0] == win32_major && versions[i][1] == win32_minor)
+            else if (
+                     (versions[i][0] == (int)win32_major)
+                  && (versions[i][1] == (int)win32_minor))
             {
-               /* The requested version was tried and is not supported, go ahead and fail since everything else will be lower than that. */
+               /* The requested version was tried and
+                * is not supported, go ahead and fail
+                * since everything else will be lower than that. */
                break;
             }
          }
 
          if (!context)
          {
-            RARCH_ERR("[WGL]: Failed to create core context. Falling back to legacy context.\n");
+            RARCH_ERR("[WGL] Failed to create core context. Falling back to legacy context.\n");
             *quit = true;
          }
       }
       else
-         RARCH_ERR("[WGL]: wglCreateContextAttribsARB not supported.\n");
+         RARCH_ERR("[WGL] wglCreateContextAttribsARB not supported.\n");
    }
 
    {
-
       const char *(WINAPI * wglGetExtensionsStringARB) (HDC) = 0;
-      const char *extensions                                 = NULL;
+      const char *exts                                       = NULL;
+      wglGetExtensionsStringARB                              =
+	      (const char *(WINAPI *) (HDC))
+	      gfx_ctx_wgl_get_proc_address("wglGetExtensionsStringARB");
 
-      wglGetExtensionsStringARB = (const char *(WINAPI *) (HDC))
-         gfx_ctx_wgl_get_proc_address("wglGetExtensionsStringARB");
       if (wglGetExtensionsStringARB)
       {
-         extensions = wglGetExtensionsStringARB(win32_hdc);
-         RARCH_LOG("[WGL] extensions: %s\n", extensions);
-         if (wgl_has_extension("WGL_EXT_swap_control_tear", extensions))
+         exts = wglGetExtensionsStringARB(win32_hdc);
+         RARCH_LOG("[WGL] Extensions: %s\n", exts);
+         if (wgl_has_extension("WGL_EXT_swap_control_tear", exts))
          {
-            RARCH_LOG("[WGL]: Adaptive VSync supported.\n");
-            wgl_adaptive_vsync = true;
+            RARCH_LOG("[WGL] Adaptive VSync supported.\n");
+            wgl_flags |= WGL_FLAG_ADAPTIVE_VSYNC;
          }
       }
    }
@@ -368,22 +405,20 @@ static void create_gl_context(HWND hwnd, bool *quit)
 #endif
 
 #if defined(HAVE_OPENGLES) && defined(HAVE_EGL)
-static void create_gles_context(HWND hwnd, bool *quit)
+void create_gles_context(HWND hwnd, bool *quit)
 {
-
    EGLint n, major, minor;
    EGLint format;
-   EGLint attribs[] = {
-   EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-   EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
-   EGL_BLUE_SIZE, 8,
-   EGL_GREEN_SIZE, 8,
-   EGL_RED_SIZE, 8,
-   EGL_ALPHA_SIZE, 8,
-   EGL_DEPTH_SIZE, 16,
-   EGL_NONE
+   EGLint attribs[]            = {
+      EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+      EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+      EGL_BLUE_SIZE, 8,
+      EGL_GREEN_SIZE, 8,
+      EGL_RED_SIZE, 8,
+      EGL_ALPHA_SIZE, 8,
+      EGL_DEPTH_SIZE, 16,
+      EGL_NONE
    };
-
    EGLint context_attributes[] = {
       EGL_CONTEXT_CLIENT_VERSION, 2,
       EGL_NONE
@@ -413,7 +448,7 @@ static void create_gles_context(HWND hwnd, bool *quit)
    if (!egl_create_surface(&win32_egl, hwnd))
       goto error;
 
-   g_win32_inited = true;
+   g_win32_flags   |= WIN32_CMN_FLAG_INITED;
    return;
 
 error:
@@ -422,69 +457,18 @@ error:
 }
 #endif
 
-void create_graphics_context(HWND hwnd, bool *quit)
-{
-   switch (win32_api)
-   {
-      case GFX_CTX_OPENGL_API:
-#if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
-         create_gl_context(hwnd, quit);
-#endif
-         break;
-
-      case GFX_CTX_OPENGL_ES_API:
-#if defined (HAVE_OPENGLES)
-         create_gles_context(hwnd, quit);
-#endif
-         break;
-
-      case GFX_CTX_VULKAN_API:
-      {
-#ifdef HAVE_VULKAN
-         RECT rect;
-         HINSTANCE instance;
-         unsigned width  = 0;
-         unsigned height = 0;
-
-         GetClientRect(hwnd, &rect);
-
-         instance = GetModuleHandle(NULL);
-         width    = rect.right - rect.left;
-         height   = rect.bottom - rect.top;
-
-         if (!vulkan_surface_create(&win32_vk, VULKAN_WSI_WIN32,
-                  &instance, &hwnd,
-                  width, height, win32_interval))
-            *quit = true;
-
-         g_win32_inited = true;
-#endif
-      }
-      break;
-
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
-}
-
 static void gfx_ctx_wgl_swap_interval(void *data, int interval)
 {
-   (void)data;
-
    switch (win32_api)
    {
       case GFX_CTX_OPENGL_API:
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
          win32_interval = interval;
-         if (!win32_hrc)
-            return;
-         if (!p_swap_interval)
+         if (!win32_hrc || !p_swap_interval)
             return;
 
-         RARCH_LOG("[WGL]: wglSwapInterval(%i)\n", win32_interval);
          if (!p_swap_interval(win32_interval))
-            RARCH_WARN("[WGL]: wglSwapInterval() failed.\n");
+            RARCH_WARN("[WGL] wglSwapInterval(%i) failed.\n", win32_interval);
 #endif
          break;
 
@@ -498,17 +482,6 @@ static void gfx_ctx_wgl_swap_interval(void *data, int interval)
 #endif
          break;
 
-      case GFX_CTX_VULKAN_API:
-#ifdef HAVE_VULKAN
-         if (win32_interval != interval)
-         {
-            win32_interval = interval;
-            if (win32_vk.swapchain)
-               win32_vk.need_new_swapchain = true;
-         }
-#endif
-         break;
-
       case GFX_CTX_NONE:
       default:
          win32_interval = interval;
@@ -516,39 +489,15 @@ static void gfx_ctx_wgl_swap_interval(void *data, int interval)
    }
 }
 
-static void gfx_ctx_wgl_check_window(void *data, bool *quit,
-      bool *resize, unsigned *width, unsigned *height)
-{
-   win32_check_window(quit, resize, width, height);
-
-   switch (win32_api)
-   {
-      case GFX_CTX_VULKAN_API:
-#ifdef HAVE_VULKAN
-         if (win32_vk.need_new_swapchain)
-            *resize = true;
-#endif
-         break;
-
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
-}
-
 static void gfx_ctx_wgl_swap_buffers(void *data)
 {
-   (void)data;
-
    switch (win32_api)
    {
       case GFX_CTX_OPENGL_API:
+#ifdef __WINRT__
+         wglSwapBuffers(win32_hdc);
+#else
          SwapBuffers(win32_hdc);
-         break;
-      case GFX_CTX_VULKAN_API:
-#ifdef HAVE_VULKAN
-         vulkan_present(&win32_vk, win32_vk.context.current_swapchain_index);
-         vulkan_acquire_next_image(&win32_vk);
 #endif
          break;
       case GFX_CTX_OPENGL_ES_API:
@@ -563,126 +512,7 @@ static void gfx_ctx_wgl_swap_buffers(void *data)
 }
 
 static bool gfx_ctx_wgl_set_resize(void *data,
-      unsigned width, unsigned height)
-{
-   (void)data;
-   (void)width;
-   (void)height;
-
-   switch (win32_api)
-   {
-      case GFX_CTX_VULKAN_API:
-#ifdef HAVE_VULKAN
-         if (!vulkan_create_swapchain(&win32_vk, width, height, win32_interval))
-         {
-            RARCH_ERR("[Win32/Vulkan]: Failed to update swapchain.\n");
-            return false;
-         }
-
-         if (win32_vk.created_new_swapchain)
-            vulkan_acquire_next_image(&win32_vk);
-         win32_vk.context.invalid_swapchain = true;
-         win32_vk.need_new_swapchain        = false;
-#endif
-         break;
-
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
-
-   return false;
-}
-
-static void gfx_ctx_wgl_update_title(void *data)
-{
-   char title[128];
-
-   title[0] = '\0';
-
-   video_driver_get_window_title(title, sizeof(title));
-
-   if (title[0])
-   {
-      const ui_window_t *window = ui_companion_driver_get_window_ptr();
-
-      if (window)
-         window->set_title(&main_window, title);
-   }
-}
-
-static void gfx_ctx_wgl_get_video_size(void *data,
-      unsigned *width, unsigned *height)
-{
-   HWND         window  = win32_get_window();
-
-   (void)data;
-
-   if (!window)
-   {
-      RECT mon_rect;
-      MONITORINFOEX current_mon;
-      unsigned mon_id           = 0;
-      HMONITOR hm_to_use        = NULL;
-
-      win32_monitor_info(&current_mon, &hm_to_use, &mon_id);
-      mon_rect = current_mon.rcMonitor;
-      *width  = mon_rect.right - mon_rect.left;
-      *height = mon_rect.bottom - mon_rect.top;
-   }
-   else
-   {
-      *width  = g_win32_resize_width;
-      *height = g_win32_resize_height;
-   }
-}
-
-static void *gfx_ctx_wgl_init(void *video_driver)
-{
-   WNDCLASSEX wndclass     = {0};
-   gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t*)calloc(1, sizeof(*wgl));
-
-   if (!wgl)
-      return NULL;
-
-   if (g_win32_inited)
-      gfx_ctx_wgl_destroy(NULL);
-
-#ifdef HAVE_DYNAMIC
-#ifdef HAVE_OPENGL
-   dll_handle = dylib_load("OpenGL32.dll");
-#else
-   dll_handle = dylib_load("libGLESv2.dll");
-#endif
-#endif
-
-   win32_window_reset();
-   win32_monitor_init();
-
-   wndclass.lpfnWndProc   = WndProcWGL;
-   if (!win32_window_init(&wndclass, true, NULL))
-      goto error;
-
-   switch (win32_api)
-   {
-      case GFX_CTX_VULKAN_API:
-#ifdef HAVE_VULKAN
-         if (!vulkan_context_init(&win32_vk, VULKAN_WSI_WIN32))
-            goto error;
-#endif
-         break;
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
-
-   return wgl;
-
-error:
-   if (wgl)
-      free(wgl);
-   return NULL;
-}
+      unsigned width, unsigned height) { return false; }
 
 static void gfx_ctx_wgl_destroy(void *data)
 {
@@ -695,27 +525,21 @@ static void gfx_ctx_wgl_destroy(void *data)
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
          if (win32_hrc)
          {
-            glFinish();
+            uint32_t video_st_flags;
+            video_driver_state_t *video_st = video_state_get_ptr();
+            gl_finish();
             wglMakeCurrent(NULL, NULL);
 
-            if (!video_driver_is_video_cache_context())
+            video_st_flags = video_st->flags;
+            if (!(video_st_flags & VIDEO_FLAG_CACHE_CONTEXT))
             {
                if (win32_hw_hrc)
                   wglDeleteContext(win32_hw_hrc);
                wglDeleteContext(win32_hrc);
-               win32_hrc = NULL;
+               win32_hrc    = NULL;
                win32_hw_hrc = NULL;
             }
          }
-#endif
-         break;
-
-      case GFX_CTX_VULKAN_API:
-#ifdef HAVE_VULKAN
-         vulkan_context_destroy(&win32_vk, win32_vk.vk_surface != VK_NULL_HANDLE);
-         if (win32_vk.context.queue_lock)
-            slock_free(win32_vk.context.queue_lock);
-         memset(&win32_vk, 0, sizeof(win32_vk));
 #endif
          break;
 
@@ -732,67 +556,118 @@ static void gfx_ctx_wgl_destroy(void *data)
 
    if (window && win32_hdc)
    {
+#ifndef __WINRT__
       ReleaseDC(window, win32_hdc);
+#endif
       win32_hdc = NULL;
    }
 
+#ifndef __WINRT__
    if (window)
    {
       win32_monitor_from_window();
       win32_destroy_window();
    }
 
-   if (g_win32_restore_desktop)
+#endif
+   if (g_win32_flags & WIN32_CMN_FLAG_RESTORE_DESKTOP)
    {
+#ifndef __WINRT__
       win32_monitor_get_info();
-      g_win32_restore_desktop     = false;
+#endif
+      g_win32_flags &= ~WIN32_CMN_FLAG_RESTORE_DESKTOP;
    }
 
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    dylib_close(dll_handle);
 #endif
 
    if (wgl)
       free(wgl);
 
-   wgl_adaptive_vsync           = false;
-   win32_core_hw_context_enable = false;
-   g_win32_inited               = false;
    win32_major                  = 0;
    win32_minor                  = 0;
    p_swap_interval              = NULL;
+   wgl_flags                   &= ~(WGL_FLAG_CORE_HW_CTX_ENABLE
+                                |   WGL_FLAG_ADAPTIVE_VSYNC
+                                  );
+   g_win32_flags               &= ~WIN32_CMN_FLAG_INITED;
+}
+
+
+static void *gfx_ctx_wgl_init(void *video_driver)
+{
+#ifndef __WINRT__
+   WNDCLASSEX wndclass     = {0};
+#endif
+   gfx_ctx_wgl_data_t *wgl = (gfx_ctx_wgl_data_t*)calloc(1, sizeof(*wgl));
+   uint8_t win32_flags     = win32_get_flags();
+   settings_t *settings    = config_get_ptr();
+
+   if (!wgl)
+      return NULL;
+
+   if (win32_flags & WIN32_CMN_FLAG_INITED)
+      gfx_ctx_wgl_destroy(NULL);
+
+#ifdef HAVE_DYLIB
+#ifdef HAVE_OPENGL
+   dll_handle = dylib_load("OpenGL32.dll");
+#else
+   dll_handle = dylib_load("libGLESv2.dll");
+#endif
+#endif
+
+#ifndef __WINRT__
+   win32_window_reset();
+   win32_monitor_init();
+
+
+   wndclass.lpfnWndProc    = wnd_proc_wgl_common;
+#ifdef HAVE_DINPUT
+   if (string_is_equal(settings->arrays.input_driver, "dinput"))
+	   wndclass.lpfnWndProc = wnd_proc_wgl_dinput;
+#endif
+#ifdef HAVE_WINRAWINPUT
+   if (string_is_equal(settings->arrays.input_driver, "raw"))
+	   wndclass.lpfnWndProc = wnd_proc_wgl_winraw;
+#endif
+
+   if (!win32_window_init(&wndclass, true, NULL))
+   {
+      free(wgl);
+      return NULL;
+   }
+#else
+   bool quit = false;
+   create_gl_context(uwp_get_corewindow(), &quit);
+   if (quit)
+   {
+      RARCH_ERR("[WGL UWP] create_gl_context failed.\n");
+      free(wgl);
+      return NULL;
+   }
+#endif
+   return wgl;
 }
 
 static bool gfx_ctx_wgl_set_video_mode(void *data,
       unsigned width, unsigned height,
       bool fullscreen)
 {
-#ifdef HAVE_VULKAN
-   win32_vk.fullscreen = fullscreen;
-#endif
-
    if (!win32_set_video_mode(NULL, width, height, fullscreen))
    {
-      RARCH_ERR("[WGL]: win32_set_video_mode failed.\n");
-      goto error;
+      RARCH_ERR("[WGL] win32_set_video_mode failed.\n");
+      gfx_ctx_wgl_destroy(data);
+      return false;
    }
 
-   switch (win32_api)
-   {
-      case GFX_CTX_OPENGL_API:
-         p_swap_interval = (BOOL (APIENTRY *)(int))gfx_ctx_wgl_get_proc_address("wglSwapIntervalEXT");
-         break;
-      case GFX_CTX_NONE:
-      default:
-         break;
-   }
+
+   if (win32_api == GFX_CTX_OPENGL_API)
+      p_swap_interval = (BOOL (APIENTRY *)(int))gfx_ctx_wgl_get_proc_address("wglSwapIntervalEXT");
 
    gfx_ctx_wgl_swap_interval(data, win32_interval);
    return true;
-
-error:
-   gfx_ctx_wgl_destroy(data);
-   return false;
 }
 
 static void gfx_ctx_wgl_input_driver(void *data,
@@ -802,12 +677,13 @@ static void gfx_ctx_wgl_input_driver(void *data,
    settings_t *settings     = config_get_ptr();
 
 #if _WIN32_WINNT >= 0x0501
+#ifdef HAVE_WINRAWINPUT
    const char *input_driver = settings->arrays.input_driver;
 
    /* winraw only available since XP */
    if (string_is_equal(input_driver, "raw"))
    {
-      *input_data = input_winraw.init(joypad_name);
+      *input_data = input_driver_init_wrap(&input_winraw, joypad_name);
       if (*input_data)
       {
          *input     = &input_winraw;
@@ -816,24 +692,39 @@ static void gfx_ctx_wgl_input_driver(void *data,
       }
    }
 #endif
+#endif
 
 #ifdef HAVE_DINPUT
-   dinput_wgl  = input_dinput.init(joypad_name);
+   dinput_wgl  = input_driver_init_wrap(&input_dinput, joypad_name);
    *input      = dinput_wgl ? &input_dinput : NULL;
    *input_data = dinput_wgl;
+#elif defined(__WINRT__)
+   /* Plain xinput is supported on UWP, but it
+    * supports joypad only (uwp driver was added later) */
+   if (string_is_equal(settings->arrays.input_driver, "xinput"))
+   {
+      void* xinput = input_driver_init_wrap(&input_xinput, joypad_name);
+      *input = xinput ? (input_driver_t*)&input_xinput : NULL;
+      *input_data = xinput;
+   }
+   else
+   {
+      void* uwp = input_driver_init_wrap(&input_uwp, joypad_name);
+      *input = uwp ? (input_driver_t*)&input_uwp : NULL;
+      *input_data = uwp;
+   }
+#elif defined(_XBOX)
+   void* xinput = input_driver_init_wrap(&input_xinput, joypad_name);
+   *input = xinput ? (input_driver_t*)&input_xinput : NULL;
+   *input_data = xinput;
 #endif
 }
 
-static enum gfx_ctx_api gfx_ctx_wgl_get_api(void *data)
-{
-   return win32_api;
-}
+static enum gfx_ctx_api gfx_ctx_wgl_get_api(void *data) { return win32_api; }
 
 static bool gfx_ctx_wgl_bind_api(void *data,
       enum gfx_ctx_api api, unsigned major, unsigned minor)
 {
-   (void)data;
-
    win32_major = major;
    win32_minor = minor;
    win32_api   = api;
@@ -846,10 +737,6 @@ static bool gfx_ctx_wgl_bind_api(void *data,
    if (api == GFX_CTX_OPENGL_ES_API)
       return true;
 #endif
-#if defined(HAVE_VULKAN)
-   if (api == GFX_CTX_VULKAN_API)
-      return true;
-#endif
 
    return false;
 }
@@ -860,10 +747,15 @@ static void gfx_ctx_wgl_bind_hw_render(void *data, bool enable)
    {
       case GFX_CTX_OPENGL_API:
 #if (defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)) && !defined(HAVE_OPENGLES)
-         win32_use_hw_ctx = enable;
+         wgl_flags |= WGL_FLAG_USE_HW_CTX;
 
          if (win32_hdc)
-            wglMakeCurrent(win32_hdc, enable ? win32_hw_hrc : win32_hrc);
+         {
+            if (enable)
+               wglMakeCurrent(win32_hdc, win32_hw_hrc);
+            else
+               wglMakeCurrent(win32_hdc, win32_hrc);
+         }
 #endif
          break;
 
@@ -879,14 +771,6 @@ static void gfx_ctx_wgl_bind_hw_render(void *data, bool enable)
    }
 }
 
-#ifdef HAVE_VULKAN
-static void *gfx_ctx_wgl_get_context_data(void *data)
-{
-   (void)data;
-   return &win32_vk.context;
-}
-#endif
-
 static uint32_t gfx_ctx_wgl_get_flags(void *data)
 {
    uint32_t flags = 0;
@@ -894,23 +778,23 @@ static uint32_t gfx_ctx_wgl_get_flags(void *data)
    switch (win32_api)
    {
       case GFX_CTX_OPENGL_API:
-         if (wgl_adaptive_vsync)
+         if (wgl_flags & WGL_FLAG_ADAPTIVE_VSYNC)
             BIT32_SET(flags, GFX_CTX_FLAGS_ADAPTIVE_VSYNC);
 
-         if (win32_core_hw_context_enable)
+         if (wgl_flags & WGL_FLAG_CORE_HW_CTX_ENABLE)
             BIT32_SET(flags, GFX_CTX_FLAGS_GL_CORE_CONTEXT);
 
          if (string_is_equal(video_driver_get_ident(), "gl1")) { }
-         else if (string_is_equal(video_driver_get_ident(), "glcore"))
-         {
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
-            BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
-#endif
-         }
          else
          {
+            if (string_is_equal(video_driver_get_ident(), "glcore"))
+            {
+#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
+               BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
+#endif
+            }
 #ifdef HAVE_CG
-            if (!win32_core_hw_context_enable)
+            if (!(wgl_flags & WGL_FLAG_CORE_HW_CTX_ENABLE))
                BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_CG);
 #endif
 #ifdef HAVE_GLSL
@@ -918,11 +802,6 @@ static uint32_t gfx_ctx_wgl_get_flags(void *data)
 #endif
          }
 
-         break;
-      case GFX_CTX_VULKAN_API:
-#if defined(HAVE_SLANG) && defined(HAVE_SPIRV_CROSS)
-         BIT32_SET(flags, GFX_CTX_FLAGS_SHADERS_SLANG);
-#endif
          break;
 
       case GFX_CTX_OPENGL_ES_API:
@@ -949,10 +828,9 @@ static void gfx_ctx_wgl_set_flags(void *data, uint32_t flags)
       case GFX_CTX_OPENGL_API:
 #if defined(HAVE_OPENGL) || defined(HAVE_OPENGL1) || defined(HAVE_OPENGL_CORE)
          if (BIT32_GET(flags, GFX_CTX_FLAGS_ADAPTIVE_VSYNC))
-            wgl_adaptive_vsync = true;
-
+            wgl_flags |= WGL_FLAG_ADAPTIVE_VSYNC;
          if (BIT32_GET(flags, GFX_CTX_FLAGS_GL_CORE_CONTEXT))
-            win32_core_hw_context_enable = true;
+            wgl_flags |= WGL_FLAG_CORE_HW_CTX_ENABLE;
 #endif
          break;
       case GFX_CTX_NONE:
@@ -962,19 +840,51 @@ static void gfx_ctx_wgl_set_flags(void *data, uint32_t flags)
 
 }
 
-static void gfx_ctx_wgl_get_video_output_size(void *data,
-      unsigned *width, unsigned *height)
+static void gfx_ctx_wgl_get_video_output_prev(void *data) { }
+static void gfx_ctx_wgl_get_video_output_next(void *data) { }
+
+/* TODO: maybe create an uwp_mesa_common.c? */
+#ifdef __WINRT__
+
+static void win32_get_video_size(void* data,
+   unsigned* width, unsigned* height)
 {
-   win32_get_video_output_size(width, height);
+   bool quit = false;
+   bool resize = false;
+   win32_check_window(NULL, &quit, &resize, width, height);
+   width = uwp_get_width();
+   height = uwp_get_height();
 }
 
-static void gfx_ctx_wgl_get_video_output_prev(void *data)
+void win32_get_video_output_size(void* data, unsigned* width, unsigned* height, char* desc, size_t desc_len)
 {
+   win32_get_video_size(data, width, height);
 }
 
-static void gfx_ctx_wgl_get_video_output_next(void *data)
+bool win32_suspend_screensaver(void* data, bool enable)
 {
+   return true;
 }
+
+float win32_get_refresh_rate(void* data)
+{
+   return 60.0;
+}
+
+#define win32_get_refresh_rate NULL
+
+HWND win32_get_window(void)
+{
+   return (HWND)uwp_get_corewindow();
+}
+
+/* TODO/FIXME - static globals */
+uint8_t g_win32_flags = 0;
+
+uint8_t win32_get_flags(void) { return g_win32_flags; }
+/* NTD, already done by mesa */
+void win32_setup_pixel_format(HDC hdc, bool supports_gl) { }
+#endif
 
 const gfx_ctx_driver_t gfx_ctx_wgl = {
    gfx_ctx_wgl_init,
@@ -983,18 +893,18 @@ const gfx_ctx_driver_t gfx_ctx_wgl = {
    gfx_ctx_wgl_bind_api,
    gfx_ctx_wgl_swap_interval,
    gfx_ctx_wgl_set_video_mode,
-   gfx_ctx_wgl_get_video_size,
+   win32_get_video_size,
    win32_get_refresh_rate,
-   gfx_ctx_wgl_get_video_output_size,
+   win32_get_video_output_size,
    gfx_ctx_wgl_get_video_output_prev,
    gfx_ctx_wgl_get_video_output_next,
    win32_get_metrics,
    NULL,
-   gfx_ctx_wgl_update_title,
-   gfx_ctx_wgl_check_window,
+   video_driver_update_title,
+   win32_check_window,
    gfx_ctx_wgl_set_resize,
    win32_has_focus,
-   win32_suppress_screensaver,
+   win32_suspend_screensaver,
    true, /* has_windowed */
    gfx_ctx_wgl_swap_buffers,
    gfx_ctx_wgl_input_driver,
@@ -1006,10 +916,6 @@ const gfx_ctx_driver_t gfx_ctx_wgl = {
    gfx_ctx_wgl_get_flags,
    gfx_ctx_wgl_set_flags,
    gfx_ctx_wgl_bind_hw_render,
-#ifdef HAVE_VULKAN
-   gfx_ctx_wgl_get_context_data,
-#else
    NULL,
-#endif
    NULL
 };

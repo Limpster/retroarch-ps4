@@ -29,7 +29,7 @@
 #include <boolean.h>
 #include <retro_miscellaneous.h>
 #include <rthreads/rthreads.h>
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
 #include <dynamic/dylib.h>
 #endif
 #include <string/stdstring.h>
@@ -279,16 +279,16 @@ BTDIMPORT const hci_cmd_t* l2cap_decline_connection_ptr;
 
 /* RFCOMM EVENTS */
 
-// data: event(8), len(8), status (8), address (48), handle (16), server channel(8), rfcomm_cid(16), max frame size(16)
+/* data: event(8), len(8), status (8), address (48), handle (16), server channel(8), rfcomm_cid(16), max frame size(16) */
 #define RFCOMM_EVENT_OPEN_CHANNEL_COMPLETE                  0x80
 
-// data: event(8), len(8), rfcomm_cid(16)
+/* data: event(8), len(8), rfcomm_cid(16) */
 #define RFCOMM_EVENT_CHANNEL_CLOSED                         0x81
 
-// data: event (8), len(8), address(48), channel (8), rfcomm_cid (16)
+/* data: event (8), len(8), address(48), channel (8), rfcomm_cid (16) */
 #define RFCOMM_EVENT_INCOMING_CONNECTION                    0x82
 
-// data: event (8), len(8), rfcommid (16), ...
+/* data: event (8), len(8), rfcommid (16), ... */
 #define RFCOMM_EVENT_REMOTE_LINE_STATUS                     0x83
 
 /* data: event(8), len(8), rfcomm_cid(16), credits(8) */
@@ -454,7 +454,7 @@ extern const hci_cmd_t rfcomm_register_service;
 extern const hci_cmd_t rfcomm_register_service_with_initial_credits;
 /* unregister rfcomm service, @param service_channel(16) */
 extern const hci_cmd_t rfcomm_unregister_service;
-/* request persisten rfcomm channel for service name: serive name (char*)  */
+/* request persistent rfcomm channel for service name: serive name (char*)  */
 extern const hci_cmd_t rfcomm_persistent_channel_for_service;
 
 /* linked_list.h */
@@ -625,7 +625,7 @@ joypad_connection_t *slots;
 
 typedef struct btstack_hid
 {
-   joypad_connection_t *slots;
+   void *empty;
 } btstack_hid_t;
 
 enum btpad_state
@@ -751,13 +751,12 @@ static CFRunLoopSourceRef btstack_quit_source;
 
 static void *btstack_get_handle(void)
 {
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    void *handle = dylib_load("/usr/lib/libBTstack.dylib");
 
    if (handle)
       return handle;
 #endif
-
    return NULL;
 }
 
@@ -767,12 +766,11 @@ static void btpad_increment_position(uint32_t *ptr)
 }
 
 static void btpad_connection_send_control(void *data,
-      uint8_t* data_buf, size_t size)
+      uint8_t *s, size_t len)
 {
    struct btstack_hid_adapter *connection = (struct btstack_hid_adapter*)data;
-
    if (connection)
-      bt_send_l2cap_ptr(connection->channels[0], data_buf, size);
+      bt_send_l2cap_ptr(connection->channels[0], s, len);
 }
 
 static void btpad_queue_process_cmd(struct btpad_queue_command *cmd)
@@ -977,19 +975,6 @@ static void btpad_queue_reset(void)
    can_run         = 1;
 }
 
-static void btpad_queue_btstack_set_power_mode(
-      struct btpad_queue_command *cmd, uint8_t on)
-{
-   if (!cmd)
-      return;
-
-   cmd->command                   = btstack_set_power_mode_ptr;
-   cmd->btstack_set_power_mode.on = on;
-
-   btpad_increment_position(&insert_position);
-   btpad_queue_process();
-}
-
 static void btpad_set_inquiry_state(bool on)
 {
    inquiry_off = !on;
@@ -1025,7 +1010,7 @@ static void btpad_packet_handler(uint8_t packet_type,
          switch (packet[0])
          {
             case BTSTACK_EVENT_STATE:
-               RARCH_LOG("[BTstack]: HCI State %d.\n", packet[2]);
+               RARCH_LOG("[BTstack] HCI State %d.\n", packet[2]);
 
                switch (packet[2])
                {
@@ -1059,10 +1044,10 @@ static void btpad_packet_handler(uint8_t packet_type,
                {
                   bt_flip_addr_ptr(event_addr, &packet[6]);
                   if (!packet[5])
-                     RARCH_LOG("[BTpad]: Local address is %s.\n",
+                     RARCH_LOG("[BTpad] Local address is %s.\n",
                            bd_addr_to_str_ptr(event_addr));
                   else
-                     RARCH_LOG("[BTpad]: Failed to get local address (Status: %02X).\n",
+                     RARCH_LOG("[BTpad] Failed to get local address (Status: %02X).\n",
                            packet[5]);
                }
                break;
@@ -1079,7 +1064,7 @@ static void btpad_packet_handler(uint8_t packet_type,
                   if (!connection)
                      return;
 
-                  RARCH_LOG("[BTpad]: Inquiry found device\n");
+                  RARCH_LOG("[BTpad] Inquiry found device\n");
                   memset(connection, 0, sizeof(struct btstack_hid_adapter));
 
                   memcpy(connection->address, event_addr, sizeof(bd_addr_t));
@@ -1116,11 +1101,11 @@ static void btpad_packet_handler(uint8_t packet_type,
                   {
                      if (!connection)
                      {
-                        RARCH_LOG("[BTpad]: Got L2CAP 'Channel Opened' event for unrecognized device.\n");
+                        RARCH_LOG("[BTpad] Got L2CAP \"Channel Opened\" event for unrecognized device.\n");
                         break;
                      }
 
-                     RARCH_LOG("[BTpad]: L2CAP channel opened: (PSM: %02X)\n", psm);
+                     RARCH_LOG("[BTpad] L2CAP channel opened: (PSM: %02X).\n", psm);
                      connection->handle         = handle;
 
                      switch (psm)
@@ -1132,18 +1117,18 @@ static void btpad_packet_handler(uint8_t packet_type,
                            connection->channels[1] = channel_id;
                            break;
                         default:
-                           RARCH_LOG("[BTpad]: Got unknown L2CAP PSM, ignoring (PSM: %02X).\n", psm);
+                           RARCH_LOG("[BTpad] Got unknown L2CAP PSM, ignoring (PSM: %02X).\n", psm);
                            break;
                      }
 
                      if (connection->channels[0] && connection->channels[1])
                      {
-                        RARCH_LOG("[BTpad]: Got both L2CAP channels, requesting name.\n");
+                        RARCH_LOG("[BTpad] Got both L2CAP channels, requesting name.\n");
                         btpad_queue_hci_remote_name_request(cmd, connection->address, 0, 0, 0);
                      }
                   }
                   else
-                     RARCH_LOG("[BTpad]: Got failed L2CAP 'Channel Opened' event (PSM: %02X, Status: %02X).\n", psm, packet[2]);
+                     RARCH_LOG("[BTpad] Got failed L2CAP \"Channel Opened\" event (PSM: %02X, Status: %02X).\n", psm, packet[2]);
                }
                break;
 
@@ -1166,7 +1151,7 @@ static void btpad_packet_handler(uint8_t packet_type,
                      if (!connection)
                         break;
 
-                     RARCH_LOG("[BTpad]: Got new incoming connection\n");
+                     RARCH_LOG("[BTpad] Got new incoming connection...\n");
 
                      memset(connection, 0,
                            sizeof(struct btstack_hid_adapter));
@@ -1178,7 +1163,7 @@ static void btpad_packet_handler(uint8_t packet_type,
                      connection->state = BTPAD_CONNECTING;
                   }
 
-                  RARCH_LOG("[BTpad]: Incoming L2CAP connection (PSM: %02X).\n",
+                  RARCH_LOG("[BTpad] Incoming L2CAP connection (PSM: %02X).\n",
                         psm);
                   bt_send_cmd_ptr(l2cap_accept_connection_ptr, channel_id);
                }
@@ -1194,11 +1179,11 @@ static void btpad_packet_handler(uint8_t packet_type,
 
                   if (!connection)
                   {
-                     RARCH_LOG("[BTpad]: Got unexpected remote name, ignoring.\n");
+                     RARCH_LOG("[BTpad] Got unexpected remote name, ignoring.\n");
                      break;
                   }
 
-                  RARCH_LOG("[BTpad]: Got %.200s.\n", (char*)&packet[9]);
+                  RARCH_LOG("[BTpad] Got %.200s.\n", (char*)&packet[9]);
 
                   connection->slot  = pad_connection_pad_init(&slots[connection->slot],
                         (char*)packet + 9, 0, 0, connection, &btstack_hid);
@@ -1207,7 +1192,7 @@ static void btpad_packet_handler(uint8_t packet_type,
                break;
 
             case HCI_EVENT_PIN_CODE_REQUEST:
-               RARCH_LOG("[BTpad]: Sending Wiimote PIN.\n");
+               RARCH_LOG("[BTpad] Sending Wiimote PIN.\n");
 
                bt_flip_addr_ptr(event_addr, &packet[2]);
                btpad_queue_hci_pin_code_request_reply(cmd, event_addr, &packet[2]);
@@ -1230,13 +1215,13 @@ static void btpad_packet_handler(uint8_t packet_type,
                      }
                   }
                   else
-                     RARCH_LOG("[BTpad]: Got failed 'Disconnection Complete' event (Status: %02X).\n", packet[2]);
+                     RARCH_LOG("[BTpad] Got failed \"Disconnection Complete\" event (Status: %02X).\n", packet[2]);
                }
                break;
 
             case L2CAP_EVENT_SERVICE_REGISTERED:
                if (packet[2])
-                  RARCH_LOG("[BTpad]: Got failed 'Service Registered' event (PSM: %02X, Status: %02X).\n",
+                  RARCH_LOG("[BTpad] Got failed \"Service Registered\" event (PSM: %02X, Status: %02X).\n",
                         READ_BT_16(packet, 3), packet[2]);
                break;
          }
@@ -1246,7 +1231,7 @@ static void btpad_packet_handler(uint8_t packet_type,
 
 static bool btstack_try_load(void)
 {
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    unsigned i;
 #endif
    void *handle   = NULL;
@@ -1262,7 +1247,7 @@ static bool btstack_try_load(void)
    if (!handle)
       return false;
 
-#ifdef HAVE_DYNAMIC
+#ifdef HAVE_DYLIB
    for (i = 0; grabbers[i].name; i ++)
    {
       *grabbers[i].target = dylib_proc(handle, grabbers[i].name);
@@ -1295,7 +1280,7 @@ static void btstack_thread_stop(void *data)
 
 static void btstack_thread_func(void* data)
 {
-   RARCH_LOG("[BTstack]: Thread started");
+   RARCH_LOG("[BTstack] Thread started.\n");
 
    if (bt_open_ptr())
       return;
@@ -1306,15 +1291,15 @@ static void btstack_thread_func(void* data)
    CFRunLoopAddSource(CFRunLoopGetCurrent(), btstack_quit_source, kCFRunLoopCommonModes);
 #endif
 
-   RARCH_LOG("[BTstack]: Turning on...\n");
+   RARCH_LOG("[BTstack] Turning on...\n");
    bt_send_cmd_ptr(btstack_set_power_mode_ptr, HCI_POWER_ON);
 
-   RARCH_LOG("BTstack: Thread running...\n");
+   RARCH_LOG("[BTstack] Thread running...\n");
 #ifdef __APPLE__
    CFRunLoopRun();
 #endif
 
-   RARCH_LOG("[BTstack]: Thread done.\n");
+   RARCH_LOG("[BTstack] Thread done.\n");
 
 #ifdef __APPLE__
    CFRunLoopSourceInvalidate(btstack_quit_source);
@@ -1358,26 +1343,82 @@ static void btstack_hid_joypad_get_buttons(void *data, unsigned port,
 {
   btstack_hid_t        *hid   = (btstack_hid_t*)data;
   if (hid)
-    pad_connection_get_buttons(&hid->slots[port], port, state);
+    pad_connection_get_buttons(&slots[port], port, state);
   else
     BIT256_CLEAR_ALL_PTR(state);
 }
 
-static bool btstack_hid_joypad_button(void *data,
+static int16_t btstack_hid_joypad_button(void *data,
       unsigned port, uint16_t joykey)
 {
-  input_bits_t buttons;
-  btstack_hid_joypad_get_buttons(data, port, &buttons);
+   input_bits_t buttons;
+   btstack_hid_joypad_get_buttons(data, port, &buttons);
 
-  /* Check hat. */
-  if (GET_HAT_DIR(joykey))
-    return false;
+   /* Check hat. */
+   if (GET_HAT_DIR(joykey))
+      return 0;
+   else if ((port < MAX_USERS) && (joykey < 32))
+      return (BIT256_GET(buttons, joykey) != 0);
+   return 0;
+}
 
-  /* Check the button. */
-  if ((port < MAX_USERS) && (joykey < 32))
-    return (BIT256_GET(buttons, joykey) != 0);
+static int16_t btstack_hid_joypad_axis(void *data,
+      unsigned port, uint32_t joyaxis)
+{
 
-  return false;
+   if (AXIS_NEG_GET(joyaxis) < 4)
+   {
+      int16_t val = pad_connection_get_axis(
+            &slots[port], port, AXIS_NEG_GET(joyaxis));
+
+      if (val < 0)
+         return val;
+   }
+   else if (AXIS_POS_GET(joyaxis) < 4)
+   {
+      int16_t val = pad_connection_get_axis(
+            &slots[port], port, AXIS_POS_GET(joyaxis));
+
+      if (val > 0)
+         return val;
+   }
+   return 0;
+}
+
+
+static int16_t btstack_hid_joypad_state(
+      void *data,
+      rarch_joypad_info_t *joypad_info,
+      const void *binds_data,
+      unsigned port)
+{
+   unsigned i;
+   int16_t ret                          = 0;
+   const struct retro_keybind *binds    = (const struct retro_keybind*)binds_data;
+   uint16_t port_idx                     = joypad_info->joy_idx;
+   joypad_connection_t              *pad = &slots[port_idx];
+
+   if (!pad)
+      return 0;
+
+   for (i = 0; i < RARCH_FIRST_CUSTOM_BIND; i++)
+   {
+      /* Auto-binds are per joypad, not per user. */
+      const uint64_t joykey  = (binds[i].joykey != NO_BTN)
+         ? binds[i].joykey  : joypad_info->auto_binds[i].joykey;
+      const uint32_t joyaxis = (binds[i].joyaxis != AXIS_NONE)
+         ? binds[i].joyaxis : joypad_info->auto_binds[i].joyaxis;
+      if (
+               (uint16_t)joykey != NO_BTN
+            && btstack_hid_joypad_button(data, port_idx, (uint16_t)joykey))
+         ret |= ( 1 << i);
+      else if (joyaxis != AXIS_NONE &&
+            ((float)abs(btstack_hid_joypad_axis(data, port_idx, joyaxis))
+             / 0x8000) > joypad_info->axis_threshold)
+         ret |= (1 << i);
+   }
+
+   return ret;
 }
 
 static bool btstack_hid_joypad_rumble(void *data, unsigned pad,
@@ -1386,33 +1427,7 @@ static bool btstack_hid_joypad_rumble(void *data, unsigned pad,
    btstack_hid_t        *hid   = (btstack_hid_t*)data;
    if (!hid)
       return false;
-   return pad_connection_rumble(&hid->slots[pad], pad, effect, strength);
-}
-
-static int16_t btstack_hid_joypad_axis(void *data, unsigned port, uint32_t joyaxis)
-{
-   btstack_hid_t         *hid = (btstack_hid_t*)data;
-   int16_t               val  = 0;
-
-   if (joyaxis == AXIS_NONE)
-      return 0;
-
-   if (AXIS_NEG_GET(joyaxis) < 4)
-   {
-      val += pad_connection_get_axis(&hid->slots[port], port, AXIS_NEG_GET(joyaxis));
-
-      if (val >= 0)
-         val = 0;
-   }
-   else if(AXIS_POS_GET(joyaxis) < 4)
-   {
-      val += pad_connection_get_axis(&hid->slots[port], port, AXIS_POS_GET(joyaxis));
-
-      if (val <= 0)
-         val = 0;
-   }
-
-   return val;
+   return pad_connection_rumble(&slots[pad], pad, effect, strength);
 }
 
 static void btstack_hid_free(const void *data)
@@ -1422,7 +1437,7 @@ static void btstack_hid_free(const void *data)
    if (!hid)
       return;
 
-   pad_connection_destroy(hid->slots);
+   pad_connection_destroy(slots);
    btpad_set_inquiry_state(true);
    btstack_set_poweron(false);
 
@@ -1437,9 +1452,9 @@ static void *btstack_hid_init(void)
    if (!hid)
       goto error;
 
-   hid->slots = pad_connection_init(MAX_USERS);
+   slots = pad_connection_init(MAX_USERS);
 
-   if (!hid->slots)
+   if (!slots)
       goto error;
 
    btstack_set_poweron(false);
@@ -1462,6 +1477,7 @@ hid_driver_t btstack_hid = {
    btstack_hid_joypad_query,
    btstack_hid_free,
    btstack_hid_joypad_button,
+   btstack_hid_joypad_state,
    btstack_hid_joypad_get_buttons,
    btstack_hid_joypad_axis,
    btstack_hid_poll,

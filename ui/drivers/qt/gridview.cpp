@@ -7,20 +7,22 @@
 /* http://www.informit.com/articles/article.aspx?p=1613548 */
 
 ThumbnailDelegate::ThumbnailDelegate(const GridItem &gridItem, QObject* parent) :
-   QStyledItemDelegate(parent), m_style(gridItem)
-{
-}
-void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem &option, const QModelIndex& index) const
+   QStyledItemDelegate(parent), m_style(gridItem) { }
+
+void ThumbnailDelegate::paint(QPainter* painter,
+      const QStyleOptionViewItem &option, const QModelIndex& index) const
 {
    QStyleOptionViewItem opt = option;
-   const QWidget *widget = opt.widget;
-   QStyle *style = widget->style();
-   int padding = m_style.padding;
-   int textTopMargin = 4; /* Qt seemingly reports -4 the actual line height. */
-   int textHeight = painter->fontMetrics().height() + padding + padding;
-   QRect rect = opt.rect;
-   QRect adjusted = rect.adjusted(padding, padding, -padding, -textHeight + textTopMargin);
-   QPixmap pixmap = index.data(PlaylistModel::THUMBNAIL).value<QPixmap>();
+   const QWidget    *widget = opt.widget;
+   QStyle            *style = widget->style();
+   int              padding = m_style.padding;
+   int      text_top_margin = 4; /* Qt seemingly reports -4 the actual line height. */
+   int          text_height = painter->fontMetrics().height() + padding + padding;
+   QRect               rect = opt.rect;
+   QRect           adjusted = rect.adjusted(padding, padding, -padding,
+         -text_height + text_top_margin);
+   QPixmap           pixmap = index.data(
+         PlaylistModel::THUMBNAIL).value<QPixmap>();
 
    painter->save();
 
@@ -32,16 +34,23 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem &opt
    /* draw the image */
    if (!pixmap.isNull())
    {
-      QPixmap pixmapScaled = pixmap.scaled(adjusted.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
-      style->drawItemPixmap(painter, adjusted, Qt::AlignHCenter | m_style.thumbnailVerticalAlignmentFlag, pixmapScaled);
+      QPixmap pixmapScaled = pixmap.scaled(adjusted.size(),
+            Qt::KeepAspectRatio, Qt::SmoothTransformation);
+      style->drawItemPixmap(painter, adjusted,
+            Qt::AlignHCenter | m_style.thumbnailVerticalAlignmentFlag,
+            pixmapScaled);
    }
 
    /* draw the text */
    if (!opt.text.isEmpty())
    {
-      QPalette::ColorGroup cg = opt.state & QStyle::State_Enabled ? QPalette::Normal : QPalette::Disabled;
-      QRect textRect = QRect(rect.x() + padding, rect.y() + adjusted.height() - textTopMargin + padding, rect.width() - 2 * padding, textHeight);
-      QString elidedText = painter->fontMetrics().elidedText(opt.text, opt.textElideMode, textRect.width(), Qt::TextShowMnemonic);
+      QPalette::ColorGroup cg = opt.state & QStyle::State_Enabled
+         ? QPalette::Normal : QPalette::Disabled;
+      QRect textRect          = QRect(rect.x() + padding,
+            rect.y() + adjusted.height() - text_top_margin + padding,
+            rect.width() - 2 * padding, text_height);
+      QString elidedText      = painter->fontMetrics().elidedText(opt.text,
+            opt.textElideMode, textRect.width(), Qt::TextShowMnemonic);
 
       if (cg == QPalette::Normal && !(opt.state & QStyle::State_Active))
          cg = QPalette::Inactive;
@@ -58,7 +67,8 @@ void ThumbnailDelegate::paint(QPainter* painter, const QStyleOptionViewItem &opt
    painter->restore();
 }
 
-GridView::GridView(QWidget *parent) : QAbstractItemView(parent), m_idealHeight(0), m_hashIsDirty(false)
+GridView::GridView(QWidget *parent) :
+   QAbstractItemView(parent), m_idealHeight(0), m_hashIsDirty(false)
 {
    setFocusPolicy(Qt::WheelFocus);
    horizontalScrollBar()->setRange(0, 0);
@@ -68,11 +78,13 @@ GridView::GridView(QWidget *parent) : QAbstractItemView(parent), m_idealHeight(0
 void GridView::setModel(QAbstractItemModel *newModel)
 {
    if (model())
-      disconnect(model(), SIGNAL(rowsRemoved(QModelIndex, int, int)), this, SLOT(rowsRemoved(QModelIndex, int, int)));
+      disconnect(model(), SIGNAL(rowsRemoved(QModelIndex, int, int)),
+            this, SLOT(rowsRemoved(QModelIndex, int, int)));
 
    QAbstractItemView::setModel(newModel);
 
-   connect(newModel, SIGNAL(rowsRemoved(QModelIndex, int, int)), this, SLOT(rowsRemoved(QModelIndex, int, int)));
+   connect(newModel, SIGNAL(rowsRemoved(QModelIndex, int, int)),
+         this, SLOT(rowsRemoved(QModelIndex, int, int)));
 
    m_hashIsDirty = true;
 }
@@ -84,14 +96,13 @@ void GridView::setviewMode(ViewMode mode)
 
 void GridView::calculateRectsIfNecessary() const
 {
+   int x, y;
+   int row, nextX;
    if (!m_hashIsDirty)
       return;
 
-   int x = m_spacing;
-   int y = m_spacing;
-   int row;
-   int nextX;
-
+   x                  = m_spacing;
+   y                  = m_spacing;
    const int maxWidth = viewport()->width();
 
    if (m_size + m_spacing * 2 > maxWidth)
@@ -100,8 +111,8 @@ void GridView::calculateRectsIfNecessary() const
 
       for (row = 1; row < model()->rowCount(); ++row)
       {
-         y += m_size + m_spacing;
-         m_rectForRow[row] = QRectF(x, y, m_size, m_size);
+         y                 += m_size + m_spacing;
+         m_rectForRow[row]  = QRectF(x, y, m_size, m_size);
       }
    }
    else
@@ -113,7 +124,8 @@ void GridView::calculateRectsIfNecessary() const
             int columns = (maxWidth - m_spacing) / (m_size + m_spacing);
             if (columns > 0)
             {
-               const int actualSpacing = (maxWidth - m_spacing - m_size - (columns - 1) * m_size) / columns;
+               const int actualSpacing = (maxWidth - m_spacing -
+                     m_size - (columns - 1) * m_size) / columns;
                for (row = 0; row < model()->rowCount(); ++row)
                {
                   nextX = x + m_size + actualSpacing;
@@ -134,8 +146,10 @@ void GridView::calculateRectsIfNecessary() const
             int columns = (maxWidth - m_spacing) / (m_size + m_spacing);
             if (columns > 0)
             {
-               const int actualSpacing = (maxWidth - columns * m_size) / (columns + 1);
-               x = actualSpacing;
+               const int actualSpacing = (maxWidth - columns * m_size)
+                  / (columns + 1);
+               x                       = actualSpacing;
+
                for (row = 0; row < model()->rowCount(); ++row)
                {
                   nextX = x + m_size + actualSpacing;
@@ -188,7 +202,11 @@ QRectF GridView::viewportRectForRow(int row) const
    rect = m_rectForRow.value(row).toRect();
    if (!rect.isValid())
       return rect;
-   return QRectF(rect.x() - horizontalScrollBar()->value(), rect.y() - verticalScrollBar()->value(), rect.width(), rect.height());
+   return QRectF(
+         rect.x() - horizontalScrollBar()->value(),
+         rect.y() - verticalScrollBar()->value(),
+         rect.width(),
+         rect.height());
 }
 
 void GridView::scrollTo(const QModelIndex &index, QAbstractItemView::ScrollHint)
@@ -197,17 +215,24 @@ void GridView::scrollTo(const QModelIndex &index, QAbstractItemView::ScrollHint)
    QRect itemRect = visualRect(index);
 
    if (itemRect.left() < viewRect.left())
-      horizontalScrollBar()->setValue(horizontalScrollBar()->value() + itemRect.left() - viewRect.left());
+      horizontalScrollBar()->setValue(horizontalScrollBar()->value()
+            + itemRect.left() - viewRect.left());
    else if (itemRect.right() > viewRect.right())
-      horizontalScrollBar()->setValue(horizontalScrollBar()->value() + qMin(itemRect.right() - viewRect.right(), itemRect.left() - viewRect.left()));
+      horizontalScrollBar()->setValue(horizontalScrollBar()->value()
+            + qMin(itemRect.right() - viewRect.right(),
+               itemRect.left() - viewRect.left()));
    if (itemRect.top() < viewRect.top())
-      verticalScrollBar()->setValue(verticalScrollBar()->value() + itemRect.top() - viewRect.top());
+      verticalScrollBar()->setValue(verticalScrollBar()->value()
+            + itemRect.top() - viewRect.top());
    else if (itemRect.bottom() > viewRect.bottom())
-      verticalScrollBar()->setValue(verticalScrollBar()->value() + qMin(itemRect.bottom() - viewRect.bottom(), itemRect.top() - viewRect.top()));
+      verticalScrollBar()->setValue(verticalScrollBar()->value()
+            + qMin(itemRect.bottom() - viewRect.bottom(),
+               itemRect.top() - viewRect.top()));
    viewport()->update();
 }
 
-/* TODO: Make this more efficient by changing m_rectForRow for another data structure. Look at how Qt's own views do it. */
+/* TODO: Make this more efficient by changing m_rectForRow for
+ * another data structure. Look at how Qt's own views do it. */
 QModelIndex GridView::indexAt(const QPoint &point_) const
 {
    QPoint point(point_);
@@ -228,7 +253,8 @@ QModelIndex GridView::indexAt(const QPoint &point_) const
    return QModelIndex();
 }
 
-void GridView::dataChanged(const QModelIndex &topLeft, const QModelIndex &bottomRight, const QVector<int> &roles)
+void GridView::dataChanged(const QModelIndex &topLeft,
+      const QModelIndex &bottomRight, const QVector<int> &roles)
 {
    m_hashIsDirty = true;
    QAbstractItemView::dataChanged(topLeft, bottomRight);
@@ -273,17 +299,20 @@ void GridView::reset()
    refresh();
 }
 
-QModelIndex GridView::moveCursor(QAbstractItemView::CursorAction cursorAction, Qt::KeyboardModifiers)
+QModelIndex GridView::moveCursor(QAbstractItemView::CursorAction cursorAction,
+      Qt::KeyboardModifiers)
 {
    QModelIndex index = currentIndex();
    if (index.isValid())
    {
-      if ((cursorAction == MoveLeft && index.row() > 0) || (cursorAction == MoveRight && index.row() + 1 < model()->rowCount()))
+      if (     (cursorAction == MoveLeft  && index.row() > 0)
+            || (cursorAction == MoveRight && index.row() + 1 < model()->rowCount()))
       {
          const int offset = (cursorAction == MoveLeft ? -1 : 1);
          index = model()->index(index.row() + offset, index.column(), index.parent());
       }
-      else if ((cursorAction == MoveUp && index.row() > 0) || (cursorAction == MoveDown && index.row() + 1 < model()->rowCount()))
+      else if ((cursorAction == MoveUp   && index.row() > 0)
+            || (cursorAction == MoveDown && index.row() + 1 < model()->rowCount()))
       {
          const int offset = ((m_size + m_spacing) * (cursorAction == MoveUp ? -1 : 1));
          QRect rect = viewportRectForRow(index.row()).toRect();
@@ -316,18 +345,21 @@ QVector<QModelIndex> GridView::visibleIndexes() const {
    return m_visibleIndexes;
 }
 
-void GridView::setSelection(const QRect &rect, QFlags<QItemSelectionModel::SelectionFlag> flags)
+void GridView::setSelection(const QRect &rect,
+      QFlags<QItemSelectionModel::SelectionFlag> flags)
 {
    QRect rectangle;
    QHash<int, QRectF>::const_iterator i;
    int firstRow = model()->rowCount();
-   int lastRow = -1;
+   int lastRow  = -1;
 
    calculateRectsIfNecessary();
 
-   rectangle = rect.translated(horizontalScrollBar()->value(), verticalScrollBar()->value()).normalized();
+   rectangle    = rect.translated(horizontalScrollBar()->value(),
+         verticalScrollBar()->value()).normalized();
 
    i = m_rectForRow.constBegin();
+
    while (i != m_rectForRow.constEnd())
    {
       if (i.value().intersects(rectangle))
@@ -339,7 +371,9 @@ void GridView::setSelection(const QRect &rect, QFlags<QItemSelectionModel::Selec
    }
    if (firstRow != model()->rowCount() && lastRow != -1)
    {
-      QItemSelection selection(model()->index(firstRow, 0, rootIndex()), model()->index(lastRow, 0, rootIndex()));
+      QItemSelection selection(model()->index(
+               firstRow, 0, rootIndex()),
+            model()->index(lastRow, 0, rootIndex()));
       selectionModel()->select(selection, flags);
    }
    else
@@ -352,9 +386,9 @@ void GridView::setSelection(const QRect &rect, QFlags<QItemSelectionModel::Selec
 
 QRegion GridView::visualRegionForSelection(const QItemSelection &selection) const
 {
+   int i;
    QRegion region;
    QItemSelectionRange range;
-   int i;
 
    for (i = 0; i < selection.size(); i++)
    {
@@ -386,9 +420,16 @@ void GridView::paintEvent(QPaintEvent*)
    {
       QModelIndex index = model()->index(row, 0, rootIndex());
       QRectF rect = viewportRectForRow(row);
+#if (QT_VERSION > QT_VERSION_CHECK(6, 0, 0))
+      QStyleOptionViewItem option;
+      initViewItemOption(&option);
+#else
       QStyleOptionViewItem option = viewOptions();
+#endif
 
-      if (!rect.isValid() || rect.bottom() < 0 || rect.y() > viewport()->height())
+      if (    !rect.isValid()
+            || rect.bottom() < 0
+            || rect.y() > viewport()->height())
          continue;
 
       m_visibleIndexes.append(index);
@@ -412,10 +453,12 @@ void GridView::updateGeometries()
 
    verticalScrollBar()->setSingleStep(RowHeight);
    verticalScrollBar()->setPageStep(viewport()->height());
-   verticalScrollBar()->setRange(0, qMax(0, m_idealHeight - viewport()->height()));
+   verticalScrollBar()->setRange(0, qMax(0,
+            m_idealHeight - viewport()->height()));
 
    horizontalScrollBar()->setPageStep(viewport()->width());
-   horizontalScrollBar()->setRange(0, qMax(0, RowHeight - viewport()->width()));
+   horizontalScrollBar()->setRange(0, qMax(0,
+            RowHeight - viewport()->width()));
 
    emit(visibleItemsChangedMaybe());
 }
@@ -425,24 +468,24 @@ QString GridView::getLayout() const
    switch (m_viewMode)
    {
       case Simple:
-         return "simple";
+         return QStringLiteral("simple");
       case Anchored:
-         return "anchored";
+         return QStringLiteral("anchored");
       case Centered:
       default:
          break;
    }
 
-   return "centered";
+   return QStringLiteral("centered");
 }
 
 void GridView::setLayout(QString layout)
 {
-   if (layout == "anchored")
+   if (layout == QLatin1String("anchored"))
       m_viewMode = Anchored;
-   else if (layout == "centered")
+   else if (layout == QLatin1String("centered"))
       m_viewMode = Centered;
-   else if (layout == "fixed")
+   else if (layout == QLatin1String("fixed"))
       m_viewMode = Simple;
 }
 
@@ -451,49 +494,37 @@ int GridView::getSpacing() const
    return m_spacing;
 }
 
-void GridView::setSpacing(const int spacing)
-{
-   m_spacing = spacing;
-}
+void GridView::setSpacing(const int spacing) { m_spacing = spacing; }
 
 GridItem::GridItem(QWidget* parent) : QWidget(parent)
 , thumbnailVerticalAlignmentFlag(Qt::AlignBottom)
-, padding(11)
-{
-}
+, padding(11) { }
 
-int GridItem::getPadding() const
-{
-   return padding;
-}
-
-void GridItem::setPadding(const int value)
-{
-   padding = value;
-}
+int GridItem::getPadding() const { return padding; }
+void GridItem::setPadding(const int value) { padding = value; }
 
 QString GridItem::getThumbnailVerticalAlign() const
 {
    switch (thumbnailVerticalAlignmentFlag)
    {
       case Qt::AlignTop:
-         return "top";
+         return QStringLiteral("top");
       case Qt::AlignVCenter:
-         return "center";
+         return QStringLiteral("center");
       case Qt::AlignBottom:
       default:
          break;
    }
 
-   return "bottom";
+   return QStringLiteral("bottom");
 }
 
 void GridItem::setThumbnailVerticalAlign(const QString valign)
 {
-   if (valign == "top")
+   if (valign == QLatin1String("top"))
       thumbnailVerticalAlignmentFlag = Qt::AlignTop;
-   else if (valign == "center")
+   else if (valign == QLatin1String("center"))
       thumbnailVerticalAlignmentFlag = Qt::AlignVCenter;
-   else if (valign == "bottom")
+   else if (valign == QLatin1String("bottom"))
       thumbnailVerticalAlignmentFlag = Qt::AlignBottom;
 }

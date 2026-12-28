@@ -13,19 +13,27 @@
 #include <QtConcurrent>
 
 #include "../ui_qt.h"
-#include "playlistentrydialog.h"
+#include "qt_dialogs.h"
 
 #ifndef CXX_BUILD
 extern "C" {
+#endif
+
+#ifdef HAVE_CONFIG_H
+#include "../../../config.h"
 #endif
 
 #include <file/file_path.h>
 #include <file/archive_file.h>
 #include <lists/string_list.h>
 #include <string/stdstring.h>
+
+#ifdef HAVE_MENU
+#include "../../../menu/menu_displaylist.h"
+#endif
+
 #include "../../../file_path_special.h"
 #include "../../../playlist.h"
-#include "../../../menu/menu_displaylist.h"
 #include "../../../setting_list.h"
 #include "../../../configuration.h"
 #include "../../../core_info.h"
@@ -58,10 +66,7 @@ QVariant PlaylistModel::data(const QModelIndex &index, int role) const
 {
    if (index.column() == 0)
    {
-      if (!index.isValid())
-         return QVariant();
-
-      if (index.row() >= m_contents.size() || index.row() < 0)
+      if (!index.isValid() || index.row() >= m_contents.size() || index.row() < 0)
          return QVariant();
 
       switch (role)
@@ -73,12 +78,12 @@ QVariant PlaylistModel::data(const QModelIndex &index, int role) const
          case HASH:
             return QVariant::fromValue(m_contents.at(index.row()));
          case THUMBNAIL:
-         {
-            QPixmap *cachedPreview = m_cache.object(getCurrentTypeThumbnailPath(index));
-            if (cachedPreview)
-               return *cachedPreview;
-            return QVariant();
-         }
+            {
+               QPixmap *cachedPreview = m_cache.object(getCurrentTypeThumbnailPath(index));
+               if (cachedPreview)
+                  return *cachedPreview;
+            }
+            break;
       }
    }
    return QVariant();
@@ -163,9 +168,23 @@ bool PlaylistModel::isSupportedImage(const QString path) const
    return false;
 }
 
-QString PlaylistModel::getSanitizedThumbnailName(QString label) const
+QString PlaylistModel::getSanitizedThumbnailName(QString dir, QString label) const
 {
-   return label.replace(m_fileSanitizerRegex, "_") + ".png";
+   QDir tnDir(dir);
+
+   QString tnName = label.replace(m_fileSanitizerRegex, "_");
+   if (tnDir.exists(tnName + ".png"))
+      return dir + tnName + ".png";
+   if (tnDir.exists(tnName + ".jpg"))
+      return dir + tnName + ".jpg";
+   if (tnDir.exists(tnName + ".jpeg"))
+      return dir + tnName + ".jpeg";
+   if (tnDir.exists(tnName + ".bmp"))
+      return dir + tnName + ".bmp";
+   if (tnDir.exists(tnName + ".tga"))
+      return dir + tnName + ".tga";
+   return dir + tnName + ".png";
+
 }
 
 QString PlaylistModel::getThumbnailPath(const QHash<QString, QString> &hash, QString type) const
@@ -174,8 +193,12 @@ QString PlaylistModel::getThumbnailPath(const QHash<QString, QString> &hash, QSt
    if (isSupportedImage(hash["path"]))
       return hash["path"];
 
-   return getPlaylistThumbnailsDir(hash.value("db_name")) 
-      + "/" + type + "/" + getSanitizedThumbnailName(hash["label_noext"]);
+   return getSanitizedThumbnailName(
+      getPlaylistThumbnailsDir(hash.value("db_name"))
+      + QStringLiteral("/")
+      + type
+      + QStringLiteral("/"),
+      hash["label_noext"]);
 }
 
 QString PlaylistModel::getCurrentTypeThumbnailPath(const QModelIndex &index) const
@@ -188,6 +211,8 @@ QString PlaylistModel::getCurrentTypeThumbnailPath(const QModelIndex &index) con
          return getThumbnailPath(index, THUMBNAIL_SCREENSHOT);
       case THUMBNAIL_TYPE_TITLE_SCREEN:
          return getThumbnailPath(index, THUMBNAIL_TITLE);
+      case THUMBNAIL_TYPE_LOGO:
+         return getThumbnailPath(index, THUMBNAIL_LOGO);
       default:
          break;
    }
@@ -207,23 +232,23 @@ void PlaylistModel::reloadThumbnail(const QModelIndex &index)
 void PlaylistModel::reloadSystemThumbnails(const QString system)
 {
    int i = 0;
-   QString key;
    settings_t *settings            = config_get_ptr();
    const char *path_dir_thumbnails = settings->paths.directory_thumbnails;
-   QString           path          = QDir::cleanPath(QString(path_dir_thumbnails)) + "/" + system;
+   QString           path          = QDir::cleanPath(QString(path_dir_thumbnails))
+	   + QStringLiteral("/") + system;
    QList<QString>             keys = m_cache.keys();
    QList<QString>          pending = m_pendingImages.values();
 
    for (i = 0; i < keys.size(); i++)
    {
-      key = keys.at(i);
+      QString key = keys.at(i);
       if (key.startsWith(path))
          m_cache.remove(key);
    }
 
    for (i = 0; i < pending.size(); i++)
    {
-      key = pending.at(i);
+      QString key = pending.at(i);
       if (key.startsWith(path))
          m_pendingImages.remove(key);
    }
@@ -242,7 +267,11 @@ void PlaylistModel::loadThumbnail(const QModelIndex &index)
    if (!m_pendingImages.contains(path) && !m_cache.contains(path))
    {
       m_pendingImages.insert(path);
+#if (QT_VERSION > QT_VERSION_CHECK(6, 0, 0))
+      QtConcurrent::run(&PlaylistModel::loadImage, this, index, path);
+#else
       QtConcurrent::run(this, &PlaylistModel::loadImage, index, path);
+#endif
    }
 }
 
@@ -253,7 +282,8 @@ void PlaylistModel::loadImage(const QModelIndex &index, const QString &path)
       emit imageLoaded(image, index, path);
 }
 
-void PlaylistModel::onImageLoaded(const QImage image, const QModelIndex &index, const QString &path)
+void PlaylistModel::onImageLoaded(const QImage image,
+		const QModelIndex &index, const QString &path)
 {
    QPixmap *pixmap = new QPixmap(QPixmap::fromImage(image));
    const int  cost = pixmap->width() * pixmap->height() * pixmap->depth() / (8 * 1024);
@@ -263,7 +293,8 @@ void PlaylistModel::onImageLoaded(const QImage image, const QModelIndex &index, 
    m_pendingImages.remove(path);
 }
 
-static inline bool comp_hash_name_key_lower(const QHash<QString, QString> &lhs, const QHash<QString, QString> &rhs)
+static inline bool comp_hash_name_key_lower(const QHash<QString,
+		QString> &lhs, const QHash<QString, QString> &rhs)
 {
    return lhs.value("name").toLower() < rhs.value("name").toLower();
 }
@@ -273,11 +304,14 @@ bool MainWindow::addDirectoryFilesToList(QProgressDialog *dialog,
 {
    int i;
    PlaylistEntryDialog *playlistDialog = playlistEntryDialog();
-   QStringList                 dirList = dir.entryList(QStringList(), QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+   QStringList                 dirList = dir.entryList(QStringList(),
+		     QDir::Dirs   | QDir::Files | QDir::NoDotAndDotDot
+		   | QDir::Hidden | QDir::System,
+		   QDir::Name);
 
    for (i = 0; i < dirList.count(); i++)
    {
-      QString path(dir.path() + "/" + dirList.at(i));
+      QString path(dir.path() + QStringLiteral("/") + dirList.at(i));
       QByteArray pathArray = path.toUtf8();
       QFileInfo fileInfo(path);
       const char *pathData = pathArray.constData();
@@ -285,7 +319,7 @@ bool MainWindow::addDirectoryFilesToList(QProgressDialog *dialog,
       if (dialog->wasCanceled())
          return false;
 
-      /* Needed to update progress dialog while doing 
+      /* Needed to update progress dialog while doing
        * a lot of stuff on the main thread. */
       if (i % 25 == 0)
          qApp->processEvents();
@@ -293,12 +327,9 @@ bool MainWindow::addDirectoryFilesToList(QProgressDialog *dialog,
       if (fileInfo.isDir())
       {
          QDir fileInfoDir(path);
-         bool success = addDirectoryFilesToList(
-               dialog, list, fileInfoDir, extensions);
-
-         if (!success)
+         if (!addDirectoryFilesToList(
+               dialog, list, fileInfoDir, extensions))
             return false;
-
          continue;
       }
 
@@ -316,29 +347,30 @@ bool MainWindow::addDirectoryFilesToList(QProgressDialog *dialog,
             {
                if (path_is_compressed_file(pathData))
                {
-                  struct string_list *archive_list = 
+                  struct string_list *archive_list =
                      file_archive_get_file_list(pathData, NULL);
 
                   if (archive_list)
                   {
                      if (archive_list->size == 1)
                      {
-                        /* Assume archives with one file should have 
+                        /* Assume archives with one file should have
                          * that file loaded directly.
-                         * Don't just extend this to add all files 
-                         * in a ZIP, because we might hit something like 
-                         * MAME/FBA where only the archives themselves 
+                         * Don't just extend this to add all files
+                         * in a ZIP, because we might hit something like
+                         * MAME/FBA where only the archives themselves
                          * are valid content. */
-                        pathArray = (QString(pathData) + "#" 
+                        pathArray = (QString(pathData)
+			      + QStringLiteral("#")
                               + archive_list->elems[0].data).toUtf8();
                         pathData = pathArray.constData();
 
                         if (!extensions.isEmpty() && playlistDialog->filterInArchive())
                         {
-                           /* If the user chose to filter extensions 
-                            * inside archives, and this particular file 
+                           /* If the user chose to filter extensions
+                            * inside archives, and this particular file
                             * inside the archive
-                            * doesn't have one of the chosen extensions, 
+                            * doesn't have one of the chosen extensions,
                             * then we skip it. */
                            if (extensions.contains(QFileInfo(pathData).suffix()))
                               add = true;
@@ -364,8 +396,8 @@ void MainWindow::onPlaylistFilesDropped(QStringList files)
    addFilesToPlaylist(files);
 }
 
-/* Takes a list of files and folders and adds them to the 
- * currently selected playlist. Folders will have their 
+/* Takes a list of files and folders and adds them to the
+ * currently selected playlist. Folders will have their
  * contents added recursively. */
 void MainWindow::addFilesToPlaylist(QStringList files)
 {
@@ -380,21 +412,26 @@ void MainWindow::addFilesToPlaylist(QStringList files)
    QString selectedName;
    QString selectedPath;
    QStringList selectedExtensions;
+   playlist_config_t playlist_config;
    QListWidgetItem        *currentItem = m_listWidget->currentItem();
    PlaylistEntryDialog *playlistDialog = playlistEntryDialog();
    const char *currentPlaylistData     = NULL;
    playlist_t *playlist                = NULL;
    settings_t *settings                = config_get_ptr();
-   bool playlist_use_old_format        = settings->bools.playlist_use_old_format;
-   bool playlist_compression           = settings->bools.playlist_compression;
+
+   playlist_config.capacity            = COLLECTION_SIZE;
+   playlist_config.old_format          = settings->bools.playlist_use_old_format;
+   playlist_config.compress            = settings->bools.playlist_compression;
+   playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&playlist_config, settings->bools.playlist_portable_paths ? settings->paths.directory_menu_content : NULL);
 
    /* Assume a blank list means we will manually enter in all fields. */
    if (files.isEmpty())
    {
-      /* Make sure hash isn't blank, that would mean there's 
+      /* Make sure hash isn't blank, that would mean there's
        * multiple entries to add at once. */
-      itemToAdd["label"] = "";
-      itemToAdd["path"]  = "";
+      itemToAdd["label"] = QLatin1String("");
+      itemToAdd["path"]  = QLatin1String("");
    }
    else if (files.count() == 1)
    {
@@ -421,7 +458,10 @@ void MainWindow::addFilesToPlaylist(QStringList files)
 
    if (currentPlaylistPath == ALL_PLAYLISTS_TOKEN)
    {
-      showMessageBox(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS), MainWindow::MSGBOX_TYPE_ERROR, Qt::ApplicationModal, false);
+      showMessageBox(msg_hash_to_str(
+		      MENU_ENUM_LABEL_VALUE_QT_CANNOT_ADD_TO_ALL_PLAYLISTS),
+		      MainWindow::MSGBOX_TYPE_ERROR,
+		      Qt::ApplicationModal, false);
       return;
    }
 
@@ -441,19 +481,23 @@ void MainWindow::addFilesToPlaylist(QStringList files)
    if (selectedDatabase.isEmpty())
       selectedDatabase = QFileInfo(currentPlaylistPath).fileName();
    else
-      selectedDatabase += ".lpl";
+      selectedDatabase.append(".lpl");
 
-   dialog.reset(new QProgressDialog(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES), "Cancel", 0, 0, this));
+   dialog.reset(new QProgressDialog(msg_hash_to_str(
+			   MENU_ENUM_LABEL_VALUE_QT_GATHERING_LIST_OF_FILES),
+			   "Cancel", 0, 0, this));
    dialog->setWindowModality(Qt::ApplicationModal);
    dialog->show();
 
    qApp->processEvents();
 
-   if (     selectedName.isEmpty() 
-         || selectedPath.isEmpty() 
+   if (     selectedName.isEmpty()
+         || selectedPath.isEmpty()
          || selectedDatabase.isEmpty())
    {
-      showMessageBox(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_PLEASE_FILL_OUT_REQUIRED_FIELDS), MainWindow::MSGBOX_TYPE_ERROR, Qt::ApplicationModal, false);
+      showMessageBox(msg_hash_to_str(
+		MENU_ENUM_LABEL_VALUE_QT_PLEASE_FILL_OUT_REQUIRED_FIELDS),
+		MainWindow::MSGBOX_TYPE_ERROR, Qt::ApplicationModal, false);
       return;
    }
 
@@ -468,7 +512,7 @@ void MainWindow::addFilesToPlaylist(QStringList files)
       if (dialog->wasCanceled())
          return;
 
-      /* Needed to update progress dialog while 
+      /* Needed to update progress dialog while
        * doing a lot of stuff on the main thread. */
       if (i % 25 == 0)
          qApp->processEvents();
@@ -476,12 +520,9 @@ void MainWindow::addFilesToPlaylist(QStringList files)
       if (fileInfo.isDir())
       {
          QDir dir(path);
-         bool success = addDirectoryFilesToList(
-               dialog.data(), list, dir, selectedExtensions);
-
-         if (!success)
+         if (!addDirectoryFilesToList(
+               dialog.data(), list, dir, selectedExtensions))
             return;
-
          continue;
       }
 
@@ -498,11 +539,11 @@ void MainWindow::addFilesToPlaylist(QStringList files)
 
             if (selectedExtensions.contains(fileInfo.suffix()))
                add = true;
-            else if (playlistDialog->filterInArchive() 
+            else if (playlistDialog->filterInArchive()
                   && path_is_compressed_file(pathData))
             {
-               /* We'll add it here, but really just delay 
-                * the check until later when the archive 
+               /* We'll add it here, but really just delay
+                * the check until later when the archive
                 * contents are iterated. */
                add = true;
             }
@@ -514,7 +555,10 @@ void MainWindow::addFilesToPlaylist(QStringList files)
       else if (files.count() == 1)
       {
          /* If adding a single file, tell user that it doesn't exist. */
-         showMessageBox(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_FILE_DOES_NOT_EXIST), MainWindow::MSGBOX_TYPE_ERROR, Qt::ApplicationModal, false);
+         showMessageBox(msg_hash_to_str(
+			MENU_ENUM_LABEL_VALUE_QT_FILE_DOES_NOT_EXIST),
+			MainWindow::MSGBOX_TYPE_ERROR, Qt::ApplicationModal,
+			false);
          return;
       }
    }
@@ -523,7 +567,8 @@ void MainWindow::addFilesToPlaylist(QStringList files)
             MENU_ENUM_LABEL_VALUE_QT_ADDING_FILES_TO_PLAYLIST));
    dialog->setMaximum(list.count());
 
-   playlist = playlist_init(currentPlaylistData, COLLECTION_SIZE);
+   playlist_config_set_path(&playlist_config, currentPlaylistData);
+   playlist = playlist_init(&playlist_config);
 
    for (i = 0; i < list.count(); i++)
    {
@@ -540,8 +585,8 @@ void MainWindow::addFilesToPlaylist(QStringList files)
       const char *coreNameData    = NULL;
       const char *databaseData    = NULL;
 
-      /* Cancel out of everything, the 
-       * current progress will not be written 
+      /* Cancel out of everything, the
+       * current progress will not be written
        * to the playlist at all. */
       if (dialog->wasCanceled())
       {
@@ -552,16 +597,16 @@ void MainWindow::addFilesToPlaylist(QStringList files)
       if (fileName.isEmpty())
          continue;
 
-      /* a modal QProgressDialog calls processEvents() 
+      /* a modal QProgressDialog calls processEvents()
        * automatically in setValue() */
       dialog->setValue(i + 1);
 
-      fileInfo = fileName;
+      fileInfo = QFileInfo(fileName);
 
-      /* Make sure we're looking at a user-specified field 
+      /* Make sure we're looking at a user-specified field
        * and not just "<multiple>"
        * in case it was a folder with one file in it */
-      if (     files.count() == 1 
+      if (     files.count() == 1
             && list.count()  == 1
             && i == 0
             && playlistDialog->nameFieldEnabled())
@@ -569,7 +614,7 @@ void MainWindow::addFilesToPlaylist(QStringList files)
          fileBaseNameArray = selectedName.toUtf8();
          pathArray = QDir::toNativeSeparators(selectedPath).toUtf8();
       }
-      /* Otherwise just use the file name itself (minus extension) 
+      /* Otherwise just use the file name itself (minus extension)
        * for the playlist entry title */
       else
       {
@@ -606,22 +651,23 @@ void MainWindow::addFilesToPlaylist(QStringList files)
          {
             if (list->size == 1)
             {
-               /* Assume archives with one file should have that 
+               /* Assume archives with one file should have that
                 * file loaded directly.
-                * Don't just extend this to add all files in a zip, 
+                * Don't just extend this to add all files in a zip,
                 * because we might hit
-                * something like MAME/FBA where only the archives 
+                * something like MAME/FBA where only the archives
                 * themselves are valid content. */
-               pathArray = QDir::toNativeSeparators(QString(pathData) 
-                     + "#" + list->elems[0].data).toUtf8();
+               pathArray = QDir::toNativeSeparators(QString(pathData)
+                     + QStringLiteral("#")
+		     + list->elems[0].data).toUtf8();
                pathData  = pathArray.constData();
 
-               if (     !selectedExtensions.isEmpty() 
+               if (     !selectedExtensions.isEmpty()
                      &&  playlistDialog->filterInArchive())
                {
-                  /* If the user chose to filter extensions inside archives, 
+                  /* If the user chose to filter extensions inside archives,
                    * and this particular file inside the archive
-                   * doesn't have one of the chosen extensions, 
+                   * doesn't have one of the chosen extensions,
                    * then we skip it. */
                   if (!selectedExtensions.contains(
                            QFileInfo(pathData).suffix()))
@@ -638,7 +684,6 @@ void MainWindow::addFilesToPlaylist(QStringList files)
 
       {
          struct playlist_entry entry = {0};
-         bool fuzzy_archive_match    = settings->bools.playlist_fuzzy_archive_match;
 
          /* the push function reads our entry as const,
           * so these casts are safe */
@@ -649,12 +694,11 @@ void MainWindow::addFilesToPlaylist(QStringList files)
          entry.crc32     = const_cast<char*>("00000000|crc");
          entry.db_name   = const_cast<char*>(databaseData);
 
-         playlist_push(playlist, &entry, fuzzy_archive_match);
+         playlist_push(playlist, &entry);
       }
    }
 
-   playlist_write_file(
-         playlist, playlist_use_old_format, playlist_compression);
+   playlist_write_file(playlist);
    playlist_free(playlist);
 
    reloadPlaylists();
@@ -676,6 +720,7 @@ bool MainWindow::updateCurrentPlaylistEntry(
    QByteArray coreNameArray;
    QByteArray dbNameArray;
    QByteArray crc32Array;
+   playlist_config_t playlist_config;
    QString playlistPath         = getCurrentPlaylistPath();
    const char *playlistPathData = NULL;
    const char *pathData         = NULL;
@@ -688,12 +733,18 @@ bool MainWindow::updateCurrentPlaylistEntry(
    unsigned index               = 0;
    bool ok                      = false;
    settings_t *settings         = config_get_ptr();
-   bool playlist_use_old_format = settings->bools.playlist_use_old_format;
-   bool playlist_compression    = settings->bools.playlist_compression;
 
-   if (  playlistPath.isEmpty() || 
-         contentHash.isEmpty()  || 
-         !contentHash.contains("index"))
+   playlist_config.capacity            = COLLECTION_SIZE;
+   playlist_config.old_format          = settings->bools.playlist_use_old_format;
+   playlist_config.compress            = settings->bools.playlist_compression;
+   playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&playlist_config,
+		    settings->bools.playlist_portable_paths
+		  ? settings->paths.directory_menu_content : NULL);
+
+   if (      playlistPath.isEmpty()
+         ||  contentHash.isEmpty()
+         || !contentHash.contains("index"))
       return false;
 
    index = contentHash.value("index").toUInt(&ok);
@@ -708,10 +759,10 @@ bool MainWindow::updateCurrentPlaylistEntry(
    dbName   = contentHash.value("db_name");
    crc32    = contentHash.value("crc32");
 
-   if (path.isEmpty()     ||
-       label.isEmpty()    ||
-       coreName.isEmpty() ||
-       corePath.isEmpty()
+   if (   path.isEmpty()
+       || label.isEmpty()
+       || coreName.isEmpty()
+       || corePath.isEmpty()
       )
       return false;
 
@@ -748,20 +799,24 @@ bool MainWindow::updateCurrentPlaylistEntry(
          if (list->size == 1)
          {
             /* assume archives with one file should have that file loaded directly */
-            pathArray = QDir::toNativeSeparators(QString(pathData) + "#" + list->elems[0].data).toUtf8();
-            pathData = pathArray.constData();
+            pathArray = QDir::toNativeSeparators(QString(pathData)
+		      + QStringLiteral("#")
+		      + list->elems[0].data).toUtf8();
+            pathData  = pathArray.constData();
          }
 
          string_list_free(list);
       }
    }
 
-   playlist = playlist_init(playlistPathData, COLLECTION_SIZE);
+   playlist_config_set_path(&playlist_config, playlistPathData);
+   playlist = playlist_init(&playlist_config);
 
    {
       struct playlist_entry entry = {0};
 
-      /* the update function reads our entry as const, so these casts are safe */
+      /* The update function reads our entry as const,
+       * so these casts are safe */
       entry.path      = const_cast<char*>(pathData);
       entry.label     = const_cast<char*>(labelData);
       entry.core_path = const_cast<char*>(corePathData);
@@ -772,8 +827,7 @@ bool MainWindow::updateCurrentPlaylistEntry(
       playlist_update(playlist, index, &entry);
    }
 
-   playlist_write_file(
-         playlist, playlist_use_old_format, playlist_compression);
+   playlist_write_file(playlist);
    playlist_free(playlist);
 
    reloadPlaylists();
@@ -800,36 +854,45 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
    QScopedPointer<QAction> downloadAllThumbnailsEntireSystemAction;
    QScopedPointer<QAction> downloadAllThumbnailsThisPlaylistAction;
    QPointer<QAction> selectedAction;
-   QPoint cursorPos                 = QCursor::pos();
-   settings_t *settings             = config_get_ptr();
-   const char *path_dir_playlist    = settings->paths.directory_playlist;
-   bool playlist_use_old_format     = settings->bools.playlist_use_old_format;
-   bool playlist_compression        = settings->bools.playlist_compression;
+   playlist_config_t playlist_config;
+   QPoint cursorPos                    = QCursor::pos();
+   settings_t *settings                = config_get_ptr();
+   const char *path_dir_playlist       = settings->paths.directory_playlist;
    QDir playlistDir(path_dir_playlist);
-   QListWidgetItem *selectedItem    = m_listWidget->itemAt(
+   QListWidgetItem *selectedItem       = m_listWidget->itemAt(
          m_listWidget->viewport()->mapFromGlobal(cursorPos));
-   QString playlistDirAbsPath       = playlistDir.absolutePath();
-   core_info_list_t *core_info_list = NULL;
-   unsigned i                       = 0;
-   int j                            = 0;
-   bool specialPlaylist             = false;
-   bool foundHiddenPlaylist         = false;
+   QString playlistDirAbsPath          = playlistDir.absolutePath();
+   core_info_list_t *core_info_list    = NULL;
+   unsigned i                          = 0;
+   int j                               = 0;
+   bool specialPlaylist                = false;
+   bool foundHiddenPlaylist            = false;
+
+   playlist_config.capacity            = COLLECTION_SIZE;
+   playlist_config.old_format          = settings->bools.playlist_use_old_format;
+   playlist_config.compress            = settings->bools.playlist_compression;
+   playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&playlist_config,
+		   settings->bools.playlist_portable_paths
+		 ? settings->paths.directory_menu_content : NULL);
 
    if (selectedItem)
    {
-      currentPlaylistPath = selectedItem->data(Qt::UserRole).toString();
+      currentPlaylistPath     = selectedItem->data(Qt::UserRole).toString();
       currentPlaylistFile.setFileName(currentPlaylistPath);
 
       currentPlaylistFileInfo = QFileInfo(currentPlaylistPath);
       currentPlaylistFileName = currentPlaylistFileInfo.fileName();
-      currentPlaylistDirPath = currentPlaylistFileInfo.absoluteDir().absolutePath();
+      currentPlaylistDirPath  = currentPlaylistFileInfo.absoluteDir().absolutePath();
    }
 
    menu.reset(new QMenu(this));
    menu->setObjectName("menu");
 
    hiddenPlaylistsMenu.reset(new QMenu(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_HIDDEN_PLAYLISTS), this));
-   newPlaylistAction.reset(new QAction(QString(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST)) + "...", this));
+   newPlaylistAction.reset(new QAction(QString(
+		msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST))
+	      + QStringLiteral("..."), this));
 
    hiddenPlaylistsMenu->setObjectName("hiddenPlaylistsMenu");
 
@@ -839,24 +902,31 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
    {
       deletePlaylistAction.reset(new QAction(
                QString(msg_hash_to_str(
-                     MENU_ENUM_LABEL_VALUE_QT_DELETE_PLAYLIST)) + "...",
-               this));
+                     MENU_ENUM_LABEL_VALUE_QT_DELETE_PLAYLIST))
+	           + QStringLiteral("..."), this));
       menu->addAction(deletePlaylistAction.data());
 
-      renamePlaylistAction.reset(new QAction(QString(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RENAME_PLAYLIST)) + "...", this));
+      renamePlaylistAction.reset(new QAction(QString(
+	  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_RENAME_PLAYLIST))
+	+ QStringLiteral("..."), this));
       menu->addAction(renamePlaylistAction.data());
    }
 
    if (selectedItem)
    {
-      hideAction.reset(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_HIDE), this));
+      hideAction.reset(new QAction(msg_hash_to_str(
+	MENU_ENUM_LABEL_VALUE_QT_HIDE), this));
       menu->addAction(hideAction.data());
    }
 
    for (j = 0; j < m_listWidget->count(); j++)
    {
       QListWidgetItem *item = m_listWidget->item(j);
+#if (QT_VERSION > QT_VERSION_CHECK(6, 0, 0))
+      bool           hidden = item->isHidden();
+#else
       bool           hidden = m_listWidget->isItemHidden(item);
+#endif
 
       if (hidden)
       {
@@ -869,22 +939,23 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
 
    if (!foundHiddenPlaylist)
    {
-      QAction *action = hiddenPlaylistsMenu->addAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE));
+      QAction *action = hiddenPlaylistsMenu->addAction(
+		msg_hash_to_str(MENU_ENUM_LABEL_VALUE_NONE));
       action->setProperty("row", -1);
    }
 
    menu->addMenu(hiddenPlaylistsMenu.data());
 
-   /* Don't just compare strings in case there are case differences on Windows that should be ignored. */
+   /* Don't just compare strings in case there are
+    * case differences on Windows that should be ignored.
+    * Special playlists like history etc. can't have an association */
    if (QDir(currentPlaylistDirPath) != QDir(playlistDirAbsPath))
-   {
-      /* special playlists like history etc. can't have an association */
       specialPlaylist = true;
-   }
 
    if (!specialPlaylist)
    {
-      associateMenu.reset(new QMenu(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE), this));
+      associateMenu.reset(new QMenu(msg_hash_to_str(
+		MENU_ENUM_LABEL_VALUE_QT_ASSOCIATE_CORE), this));
       associateMenu->setObjectName("associateMenu");
 
       core_info_get_list(&core_info_list);
@@ -940,14 +1011,23 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
 
    if (!specialPlaylist)
    {
-      downloadAllThumbnailsMenu.reset(new QMenu(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS), this));
+      downloadAllThumbnailsMenu.reset(new QMenu(
+		msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS), this));
       downloadAllThumbnailsMenu->setObjectName("downloadAllThumbnailsMenu");
 
-      downloadAllThumbnailsThisPlaylistAction.reset(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS_THIS_PLAYLIST), downloadAllThumbnailsMenu.data()));
-      downloadAllThumbnailsEntireSystemAction.reset(new QAction(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS_ENTIRE_SYSTEM), downloadAllThumbnailsMenu.data()));
+      downloadAllThumbnailsThisPlaylistAction.reset(
+		      new QAction(msg_hash_to_str(
+		MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS_THIS_PLAYLIST),
+			      downloadAllThumbnailsMenu.data()));
+      downloadAllThumbnailsEntireSystemAction.reset(
+		      new QAction(msg_hash_to_str(
+		MENU_ENUM_LABEL_VALUE_QT_DOWNLOAD_ALL_THUMBNAILS_ENTIRE_SYSTEM),
+			      downloadAllThumbnailsMenu.data()));
 
-      downloadAllThumbnailsMenu->addAction(downloadAllThumbnailsThisPlaylistAction.data());
-      downloadAllThumbnailsMenu->addAction(downloadAllThumbnailsEntireSystemAction.data());
+      downloadAllThumbnailsMenu->addAction(
+		      downloadAllThumbnailsThisPlaylistAction.data());
+      downloadAllThumbnailsMenu->addAction(
+		      downloadAllThumbnailsEntireSystemAction.data());
 
       menu->addMenu(downloadAllThumbnailsMenu.data());
    }
@@ -959,7 +1039,7 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
 
    if (!specialPlaylist && selectedAction->parent() == associateMenu.data())
    {
-      core_info_ctx_find_t coreInfo;
+      core_info_t *coreInfo                   = NULL;
       playlist_t *cachedPlaylist              = playlist_get_cached();
       playlist_t *playlist                    = NULL;
       bool loadPlaylist                       = true;
@@ -974,25 +1054,25 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
          if (string_is_equal(currentPlaylistPathCString,
                   playlist_get_conf_path(cachedPlaylist)))
          {
-            playlist = cachedPlaylist;
+            playlist     = cachedPlaylist;
             loadPlaylist = false;
          }
       }
 
       if (loadPlaylist)
-         playlist = playlist_init(currentPlaylistPathCString, COLLECTION_SIZE);
+      {
+         playlist_config_set_path(&playlist_config, currentPlaylistPathCString);
+         playlist = playlist_init(&playlist_config);
+      }
 
       if (playlist)
       {
          /* Get core info */
-         coreInfo.inf  = NULL;
-         coreInfo.path = corePath;
-
-         if (core_info_find(&coreInfo, corePath))
+         if (core_info_find(corePath, &coreInfo))
          {
             /* Set new core association */
-            playlist_set_default_core_path(playlist, coreInfo.inf->path);
-            playlist_set_default_core_name(playlist, coreInfo.inf->display_name);
+            playlist_set_default_core_path(playlist, coreInfo->path);
+            playlist_set_default_core_name(playlist, coreInfo->display_name);
          }
          else
          {
@@ -1001,8 +1081,7 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
          }
 
          /* Write changes to disk */
-         playlist_write_file(
-               playlist, playlist_use_old_format, playlist_compression);
+         playlist_write_file(playlist);
 
          /* Free playlist, if required */
          if (loadPlaylist)
@@ -1038,7 +1117,9 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
    }
    else if (selectedAction == newPlaylistAction.data())
    {
-      QString name = QInputDialog::getText(this, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST), msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME));
+      QString name            = QInputDialog::getText(this,
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_NEW_PLAYLIST),
+            msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_ENTER_NEW_PLAYLIST_NAME));
       QString newPlaylistPath = playlistDirAbsPath + "/" + name + ".lpl";
       QFile file(newPlaylistPath);
 
@@ -1102,27 +1183,18 @@ void MainWindow::onPlaylistWidgetContextMenuRequested(const QPoint&)
             downloadAllThumbnails(currentPlaylistFileInfo.completeBaseName());
       }
       else if (selectedAction == downloadAllThumbnailsThisPlaylistAction.data())
-      {
          downloadPlaylistThumbnails(currentPlaylistPath);
-      }
    }
 
    setCoreActions();
 }
 
-void MainWindow::deferReloadPlaylists()
-{
-   emit gotReloadPlaylists();
-}
-
-void MainWindow::onGotReloadPlaylists()
-{
-   reloadPlaylists();
-}
+void MainWindow::deferReloadPlaylists() { emit gotReloadPlaylists(); }
+void MainWindow::onGotReloadPlaylists() { reloadPlaylists(); }
 
 void MainWindow::reloadPlaylists()
 {
-   int i = 0;
+   int i;
    QString currentPlaylistPath;
    QListWidgetItem *allPlaylistsItem       = NULL;
    QListWidgetItem *favoritesPlaylistsItem = NULL;
@@ -1152,19 +1224,19 @@ void MainWindow::reloadPlaylists()
    allPlaylistsItem->setData(Qt::UserRole, ALL_PLAYLISTS_TOKEN);
 
    favoritesPlaylistsItem = new QListWidgetItem(m_folderIcon, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_FAVORITES_TAB));
-   favoritesPlaylistsItem->setData(Qt::UserRole, settings->paths.path_content_favorites);
+   favoritesPlaylistsItem->setData(Qt::UserRole, QString(settings->paths.path_content_favorites));
 
    m_historyPlaylistsItem = new QListWidgetItem(m_folderIcon, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_HISTORY_TAB));
-   m_historyPlaylistsItem->setData(Qt::UserRole, settings->paths.path_content_history);
+   m_historyPlaylistsItem->setData(Qt::UserRole, QString(settings->paths.path_content_history));
 
    imagePlaylistsItem = new QListWidgetItem(m_folderIcon, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_IMAGES_TAB));
-   imagePlaylistsItem->setData(Qt::UserRole, settings->paths.path_content_image_history);
+   imagePlaylistsItem->setData(Qt::UserRole, QString(settings->paths.path_content_image_history));
 
    musicPlaylistsItem = new QListWidgetItem(m_folderIcon, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_MUSIC_TAB));
-   musicPlaylistsItem->setData(Qt::UserRole, settings->paths.path_content_music_history);
+   musicPlaylistsItem->setData(Qt::UserRole, QString(settings->paths.path_content_music_history));
 
    videoPlaylistsItem = new QListWidgetItem(m_folderIcon, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_VIDEO_TAB));
-   videoPlaylistsItem->setData(Qt::UserRole, settings->paths.path_content_video_history);
+   videoPlaylistsItem->setData(Qt::UserRole, QString(settings->paths.path_content_video_history));
 
    m_listWidget->addItem(allPlaylistsItem);
    m_listWidget->addItem(favoritesPlaylistsItem);
@@ -1192,6 +1264,11 @@ void MainWindow::reloadPlaylists()
       QString iconPath;
       QListWidgetItem   *item = NULL;
       const QString     &file = m_playlistFiles.at(i);
+
+      /* don't show view files */
+      if (file.endsWith(".lvw", Qt::CaseInsensitive))
+         continue;
+
       QString fileDisplayName = file;
       QString        fileName = file;
       bool            hasIcon = false;
@@ -1199,9 +1276,9 @@ void MainWindow::reloadPlaylists()
       fileDisplayName.remove(".lpl");
 
       iconPath                = QString(
-            settings->paths.directory_assets) 
-         + ICON_PATH 
-         + fileDisplayName 
+            settings->paths.directory_assets)
+         + ICON_PATH
+         + fileDisplayName
          + ".png";
 
       hasIcon                 = QFile::exists(iconPath);
@@ -1248,15 +1325,15 @@ void MainWindow::reloadPlaylists()
 
                if (!path.isEmpty())
                {
-                  /* don't break early here since we want 
-                   * to make sure we've found both initial 
+                  /* don't break early here since we want
+                   * to make sure we've found both initial
                    * and current items if they exist */
                   if (!foundInitial && path == initialPlaylist)
                   {
                      foundInitial = true;
-                     initialItem = item;
+                     initialItem  = item;
                   }
-                  if (     !foundCurrent 
+                  if (     !foundCurrent
                         && !currentPlaylistPath.isEmpty()
                         && path == currentPlaylistPath)
                   {
@@ -1280,7 +1357,6 @@ void MainWindow::reloadPlaylists()
          }
       }
    }
-
 }
 
 QString MainWindow::getCurrentPlaylistPath()
@@ -1301,7 +1377,6 @@ bool MainWindow::currentPlaylistIsSpecial()
    QFileInfo currentPlaylistFileInfo;
    QString currentPlaylistPath;
    QString currentPlaylistDirPath;
-   bool specialPlaylist                 = false;
    settings_t *settings                 = config_get_ptr();
    QDir playlistDir(settings->paths.directory_playlist);
    QString playlistDirAbsPath           = playlistDir.absolutePath();
@@ -1314,32 +1389,28 @@ bool MainWindow::currentPlaylistIsSpecial()
    currentPlaylistFileInfo = QFileInfo(currentPlaylistPath);
    currentPlaylistDirPath  = currentPlaylistFileInfo.absoluteDir().absolutePath();
 
-   /* Don't just compare strings in case there are 
+   /* Don't just compare strings in case there are
     * case differences on Windows that should be ignored. */
    if (QDir(currentPlaylistDirPath) != QDir(playlistDirAbsPath))
-      specialPlaylist = true;
-
-   return specialPlaylist;
+      return true;
+   return false;
 }
 
 bool MainWindow::currentPlaylistIsAll()
 {
    QListWidgetItem *currentPlaylistItem = m_listWidget->currentItem();
-   bool all = false;
-
-   if (!currentPlaylistItem)
-      return false;
-
-   if (currentPlaylistItem->data(Qt::UserRole).toString() 
+   if (
+            currentPlaylistItem
+         && currentPlaylistItem->data(Qt::UserRole).toString()
          == ALL_PLAYLISTS_TOKEN)
-      all = true;
-
-   return all;
+      return true;
+   return false;
 }
 
 void MainWindow::deleteCurrentPlaylistItem()
 {
    QByteArray playlistArray;
+   playlist_config_t playlist_config;
    QString playlistPath                = getCurrentPlaylistPath();
    QHash<QString, QString> contentHash = getCurrentContentHash();
    playlist_t *playlist                = NULL;
@@ -1348,8 +1419,14 @@ void MainWindow::deleteCurrentPlaylistItem()
    bool ok                             = false;
    bool isAllPlaylist                  = currentPlaylistIsAll();
    settings_t *settings                = config_get_ptr();
-   bool playlist_use_old_format        = settings->bools.playlist_use_old_format;
-   bool playlist_compression           = settings->bools.playlist_compression;
+
+   playlist_config.capacity            = COLLECTION_SIZE;
+   playlist_config.old_format          = settings->bools.playlist_use_old_format;
+   playlist_config.compress            = settings->bools.playlist_compression;
+   playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&playlist_config,
+		   settings->bools.playlist_portable_paths
+		 ? settings->paths.directory_menu_content : NULL);
 
    if (isAllPlaylist)
       return;
@@ -1371,59 +1448,71 @@ void MainWindow::deleteCurrentPlaylistItem()
    if (!showMessageBox(QString(msg_hash_to_str(MENU_ENUM_LABEL_VALUE_QT_CONFIRM_DELETE_PLAYLIST_ITEM)).arg(contentHash["label"]), MainWindow::MSGBOX_TYPE_QUESTION_YESNO, Qt::ApplicationModal, false))
       return;
 
-   playlist = playlist_init(playlistData, COLLECTION_SIZE);
+   playlist_config_set_path(&playlist_config, playlistData);
+   playlist = playlist_init(&playlist_config);
 
    playlist_delete_index(playlist, index);
-   playlist_write_file(
-         playlist, playlist_use_old_format, playlist_compression);
+   playlist_write_file(playlist);
    playlist_free(playlist);
 
    reloadPlaylists();
 }
 
-QString MainWindow::getPlaylistDefaultCore(QString dbName)
+QString MainWindow::getPlaylistDefaultCore(QString plName)
 {
-   char playlistPath[PATH_MAX_LENGTH];
-   settings_t *settings       = config_get_ptr();
-   QByteArray dbNameByteArray = dbName.toUtf8();
-   const char *dbNameCString  = dbNameByteArray.data();
-   playlist_t *cachedPlaylist = playlist_get_cached();
-   playlist_t *playlist       = NULL;
-   bool loadPlaylist          = true;
-   QString corePath           = QString();
+   size_t _len;
+   playlist_config_t playlist_config;
+   char playlist_path[PATH_MAX_LENGTH];
+   QByteArray plNameByteArray          = plName.toUtf8();
+   const char *plNameCString           = plNameByteArray.data();
+   playlist_t *cachedPlaylist          = playlist_get_cached();
+   playlist_t *playlist                = NULL;
+   bool loadPlaylist                   = true;
+   QString corePath                    = QString();
+   settings_t *settings                = config_get_ptr();
 
-   playlistPath[0] = '\0';
+   playlist_config.capacity            = COLLECTION_SIZE;
+   playlist_config.old_format          = settings->bools.playlist_use_old_format;
+   playlist_config.compress            = settings->bools.playlist_compression;
+   playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&playlist_config,
+		   settings->bools.playlist_portable_paths
+		 ? settings->paths.directory_menu_content : NULL);
 
-   if (!settings || string_is_empty(dbNameCString))
+   if (!settings || string_is_empty(plNameCString))
       return corePath;
 
    /* Get playlist path */
-   fill_pathname_join(
-      playlistPath,
-      settings->paths.directory_playlist, dbNameCString,
-      sizeof(playlistPath));
-   strlcat(playlistPath, ".lpl", sizeof(playlistPath));
+   _len = fill_pathname_join_special(
+         playlist_path,  settings->paths.directory_playlist,
+         plNameCString, sizeof(playlist_path));
+   strlcpy(playlist_path       + _len, ".lpl",
+         sizeof(playlist_path) - _len);
 
    /* Load playlist, if required */
    if (cachedPlaylist)
    {
-      if (string_is_equal(playlistPath, playlist_get_conf_path(cachedPlaylist)))
+      if (string_is_equal(playlist_path,
+               playlist_get_conf_path(cachedPlaylist)))
       {
-         playlist = cachedPlaylist;
+         playlist     = cachedPlaylist;
          loadPlaylist = false;
       }
    }
 
    if (loadPlaylist)
-      playlist = playlist_init(playlistPath, COLLECTION_SIZE);
+   {
+      playlist_config_set_path(&playlist_config, playlist_path);
+      playlist = playlist_init(&playlist_config);
+   }
 
    if (playlist)
    {
       const char *defaultCorePath = playlist_get_default_core_path(playlist);
 
       /* Get default core path */
-      if (!string_is_empty(defaultCorePath) &&
-          !string_is_equal(defaultCorePath, "DETECT"))
+      if (   !string_is_empty(defaultCorePath)
+          && !string_is_equal(defaultCorePath, "DETECT"))
          corePath = QString::fromUtf8(defaultCorePath);
 
       /* Free playlist, if required */
@@ -1439,21 +1528,36 @@ void MainWindow::getPlaylistFiles()
    settings_t *settings = config_get_ptr();
    QDir playlistDir(settings->paths.directory_playlist);
 
-   m_playlistFiles = playlistDir.entryList(QDir::NoDotAndDotDot | QDir::Readable | QDir::Files, QDir::Name);
+   m_playlistFiles = playlistDir.entryList(
+         QDir::NoDotAndDotDot | QDir::Readable | QDir::Files, QDir::Name);
 }
 
 void PlaylistModel::getPlaylistItems(QString path)
 {
    QByteArray pathArray;
-   const char *pathData  = NULL;
-   playlist_t *playlist  = NULL;
-   unsigned playlistSize = 0;
-   unsigned            i = 0;
+   playlist_config_t playlist_config;
+   const char *pathData                = NULL;
+   const char *playlistName            = NULL;
+   playlist_t *playlist                = NULL;
+   unsigned playlistSize               = 0;
+   unsigned            i               = 0;
+   settings_t *settings                = config_get_ptr();
 
-   pathArray.append(path);
+   playlist_config.capacity            = COLLECTION_SIZE;
+   playlist_config.old_format          = settings->bools.playlist_use_old_format;
+   playlist_config.compress            = settings->bools.playlist_compression;
+   playlist_config.fuzzy_archive_match = settings->bools.playlist_fuzzy_archive_match;
+   playlist_config_set_base_content_directory(&playlist_config,
+		   settings->bools.playlist_portable_paths
+		 ? settings->paths.directory_menu_content : NULL);
+
+   pathArray.append(path.toUtf8());
    pathData              = pathArray.constData();
+   if (!string_is_empty(pathData))
+      playlistName       = path_basename(pathData);
 
-   playlist              = playlist_init(pathData, COLLECTION_SIZE);
+   playlist_config_set_path(&playlist_config, pathData);
+   playlist              = playlist_init(&playlist_config);
    playlistSize          = playlist_get_size(playlist);
 
    for (i = 0; i < playlistSize; i++)
@@ -1466,8 +1570,8 @@ void PlaylistModel::getPlaylistItems(QString path)
       if (string_is_empty(entry->path))
          continue;
 
-      hash["path"]  = entry->path;
-      hash["index"] = QString::number(i);
+      hash["path"]           = entry->path;
+      hash["index"]          = QString::number(i);
 
       if (string_is_empty(entry->label))
       {
@@ -1481,18 +1585,24 @@ void PlaylistModel::getPlaylistItems(QString path)
       }
 
       if (!string_is_empty(entry->core_path))
-         hash["core_path"] = entry->core_path;
+         hash["core_path"]   = entry->core_path;
 
       if (!string_is_empty(entry->core_name))
-         hash["core_name"] = entry->core_name;
+         hash["core_name"]   = entry->core_name;
 
       if (!string_is_empty(entry->crc32))
-         hash["crc32"] = entry->crc32;
+         hash["crc32"]       = entry->crc32;
 
       if (!string_is_empty(entry->db_name))
       {
-         hash["db_name"] = entry->db_name;
+         hash["db_name"]     = entry->db_name;
          hash["db_name"].remove(".lpl");
+      }
+
+      if (!string_is_empty(playlistName))
+      {
+         hash["pl_name"]     = playlistName;
+         hash["pl_name"].remove(".lpl");
       }
 
       m_contents.append(hash);
@@ -1521,13 +1631,13 @@ void PlaylistModel::addPlaylistItems(const QStringList &paths, bool add)
 
 void PlaylistModel::addDir(QString path, QFlags<QDir::Filter> showHidden)
 {
+   int i;
    QDir            dir = path;
-   int               i = 0;
-   QStringList dirList = 
-      dir.entryList(QDir::NoDotAndDotDot |
-      QDir::Readable                     |
-      QDir::Files                        |
-      showHidden,
+   QStringList dirList = dir.entryList(
+        QDir::NoDotAndDotDot
+      | QDir::Readable
+      | QDir::Files
+      | showHidden,
       QDir::Name);
 
    if (dirList.count() == 0)
@@ -1540,7 +1650,7 @@ void PlaylistModel::addDir(QString path, QFlags<QDir::Filter> showHidden)
    for (i = 0; i < dirList.count(); i++)
    {
       QHash<QString, QString> hash;
-      QString fileName = dirList.at(i);
+      QString fileName    = dirList.at(i);
       QString filePath(
             QDir::toNativeSeparators(dir.absoluteFilePath(fileName)));
       QFileInfo fileInfo(filePath);
@@ -1560,7 +1670,6 @@ void MainWindow::setAllPlaylistsListMaxCount(int count)
 {
    if (count < 1)
       count = 0;
-
    m_allPlaylistsListMaxCount = count;
 }
 
@@ -1568,6 +1677,5 @@ void MainWindow::setAllPlaylistsGridMaxCount(int count)
 {
    if (count < 1)
       count = 0;
-
    m_allPlaylistsGridMaxCount = count;
 }

@@ -16,6 +16,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <malloc.h>
 
 #ifdef GEKKO
 #include <gccore.h>
@@ -27,18 +28,21 @@
 #include <boolean.h>
 #include <retro_inline.h>
 
-#include "../../retroarch.h"
-#include "../../defines/gx_defines.h"
+#include <defines/gx_defines.h>
+
+#include "../audio_driver.h"
+
+#define CHUNK_FRAMES 64
+#define CHUNK_SIZE (CHUNK_FRAMES * sizeof(uint32_t))
+#define BLOCKS 16
 
 typedef struct
 {
+   size_t write_ptr;
    uint32_t data[BLOCKS][CHUNK_FRAMES];
-
    volatile unsigned dma_busy;
    volatile unsigned dma_next;
    volatile unsigned dma_write;
-   size_t write_ptr;
-
    bool nonblock;
    bool is_paused;
 } gx_audio_t;
@@ -46,7 +50,7 @@ typedef struct
 static volatile gx_audio_t *gx_audio_data = NULL;
 static volatile bool stop_audio           = false;
 
-static void dma_callback(void)
+static void gx_audio_dma_callback(void)
 {
    gx_audio_t *wa = (gx_audio_t*)gx_audio_data;
 
@@ -69,7 +73,7 @@ static void *gx_audio_init(const char *device,
       unsigned block_frames,
       unsigned *new_rate)
 {
-   gx_audio_t *wa       = (gx_audio_t*)memalign(32, sizeof(*wa));
+   gx_audio_t *wa = (gx_audio_t*)memalign(32, sizeof(*wa));
    if (!wa)
       return NULL;
 
@@ -78,15 +82,16 @@ static void *gx_audio_init(const char *device,
    memset(wa, 0, sizeof(*wa));
 
    AIInit(NULL);
-   AIRegisterDMACallback(dma_callback);
+   AIRegisterDMACallback(gx_audio_dma_callback);
 
-   //ranges 0-32000 (default low) and 40000-47999 (in settings going down from 48000) -> set to 32000 hz
+   /* Ranges 0-32000 (default low) and 40000-47999
+      (in settings going down from 48000) -> set to 32000 hz */
    if (rate <= 32000 || (rate >= 40000 && rate < 48000))
    {
       AISetDSPSampleRate(AI_SAMPLERATE_32KHZ);
       *new_rate = 32000;
    }
-   else //ranges 32001-39999 (in settings going up from 32000) and 48000-max (default high) -> set to 48000 hz
+   else /* Ranges 32001-39999 (in settings going up from 32000) and 48000-max (default high) -> set to 48000 hz */
    {
       AISetDSPSampleRate(AI_SAMPLERATE_48KHZ);
       *new_rate = 48000;
@@ -94,7 +99,7 @@ static void *gx_audio_init(const char *device,
 
    wa->dma_write = BLOCKS - 1;
    DCFlushRange(wa->data, sizeof(wa->data));
-   stop_audio = false;
+   stop_audio    = false;
    AIInitDMA((uint32_t)wa->data[wa->dma_next], CHUNK_SIZE);
    AIStartDMA();
 
@@ -102,19 +107,20 @@ static void *gx_audio_init(const char *device,
 }
 
 /* Wii uses silly R, L, R, L interleaving. */
-static INLINE void copy_swapped(uint32_t * restrict dst,
-      const uint32_t * restrict src, size_t size)
+static INLINE void gx_audio_copy_swapped(
+      uint32_t *restrict dst,
+      const uint32_t * restrict src, size_t len)
 {
    do
    {
       uint32_t s = *src++;
       *dst++ = (s >> 16) | (s << 16);
-   }while(--size);
+   } while (--len);
 }
 
-static ssize_t gx_audio_write(void *data, const void *buf_, size_t size)
+static ssize_t gx_audio_write(void *data, const void *buf_, size_t len)
 {
-   size_t       frames = size >> 2;
+   size_t       frames = len >> 2;
    const uint32_t *buf = buf_;
    gx_audio_t      *wa = data;
 
@@ -127,14 +133,15 @@ static ssize_t gx_audio_write(void *data, const void *buf_, size_t size)
 
       /* FIXME: Nonblocking audio should break out of loop
        * when it has nothing to write. */
-      while ((wa->dma_write == wa->dma_next ||
-               wa->dma_write == wa->dma_busy) && !wa->nonblock);
+      while ((    wa->dma_write == wa->dma_next
+               || wa->dma_write == wa->dma_busy) && !wa->nonblock);
 
-      copy_swapped(wa->data[wa->dma_write] + wa->write_ptr, buf, to_write);
+      gx_audio_copy_swapped(wa->data[wa->dma_write] + wa->write_ptr,
+            buf, to_write);
 
       wa->write_ptr += to_write;
-      frames -= to_write;
-      buf += to_write;
+      frames        -= to_write;
+      buf           += to_write;
 
       if (wa->write_ptr >= CHUNK_FRAMES)
       {
@@ -142,8 +149,7 @@ static ssize_t gx_audio_write(void *data, const void *buf_, size_t size)
          wa->dma_write = (wa->dma_write + 1) & (BLOCKS - 1);
       }
    }
-
-   return size;
+   return len;
 }
 
 static bool gx_audio_stop(void *data)
@@ -209,18 +215,9 @@ static size_t gx_audio_write_avail(void *data)
          & (BLOCKS - 1)) * CHUNK_SIZE;
 }
 
-static size_t gx_audio_buffer_size(void *data)
-{
-   (void)data;
-   return BLOCKS * CHUNK_SIZE;
-}
-
-static bool gx_audio_use_float(void *data)
-{
-   /* TODO/FIXME - verify */
-   (void)data;
-   return false;
-}
+static size_t gx_audio_buffer_size(void *data) { return BLOCKS * CHUNK_SIZE; }
+/* TODO/FIXME - implement/verify? */
+static bool gx_audio_use_float(void *data) { return false; }
 
 audio_driver_t audio_gx = {
    gx_audio_init,

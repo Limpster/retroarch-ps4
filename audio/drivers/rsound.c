@@ -21,27 +21,26 @@
 #include <queues/fifo_queue.h>
 #include <rthreads/rthreads.h>
 
-#include "../../retroarch.h"
+#include "../audio_driver.h"
 #include "rsound.h"
 
 typedef struct rsd
 {
    rsound_t *rd;
+
+   fifo_buffer_t *buffer;
+   slock_t *cond_lock;
+   scond_t *cond;
+
    bool nonblock;
    bool is_paused;
    volatile bool has_error;
-
-   fifo_buffer_t *buffer;
-
-   slock_t *cond_lock;
-   scond_t *cond;
 } rsd_t;
 
 static ssize_t rsound_audio_cb(void *data, size_t bytes, void *userdata)
 {
-   rsd_t *rsd = (rsd_t*)userdata;
-
-   size_t avail = fifo_read_avail(rsd->buffer);
+   rsd_t *rsd        = (rsd_t*)userdata;
+   size_t avail      = FIFO_READ_AVAIL(rsd->buffer);
    size_t write_size = bytes > avail ? avail : bytes;
    fifo_read(rsd->buffer, data, write_size);
    scond_signal(rsd->cond);
@@ -49,7 +48,7 @@ static ssize_t rsound_audio_cb(void *data, size_t bytes, void *userdata)
    return write_size;
 }
 
-static void err_cb(void *userdata)
+static void rsound_err_cb(void *userdata)
 {
    rsd_t *rsd = (rsd_t*)userdata;
    rsd->has_error = true;
@@ -86,7 +85,7 @@ static void *rs_init(const char *device, unsigned rate, unsigned latency,
 
    rsd_set_param(rd, RSD_FORMAT, &format);
 
-   rsd_set_callback(rd, rsound_audio_cb, err_cb, 256, rsd);
+   rsd_set_callback(rd, rsound_audio_cb, rsound_err_cb, 256, rsd);
 
    if (rsd_start(rd) < 0)
    {
@@ -102,8 +101,9 @@ error:
    return NULL;
 }
 
-static ssize_t rs_write(void *data, const void *buf, size_t size)
+static ssize_t rs_write(void *data, const void *buf, size_t len)
 {
+   size_t _len;
    rsd_t *rsd = (rsd_t*)data;
 
    if (rsd->has_error)
@@ -111,26 +111,25 @@ static ssize_t rs_write(void *data, const void *buf, size_t size)
 
    if (rsd->nonblock)
    {
-      size_t avail, write_amt;
+      size_t avail;
 
       rsd_callback_lock(rsd->rd);
 
-      avail = fifo_write_avail(rsd->buffer);
-      write_amt = avail > size ? size : avail;
+      avail  = FIFO_WRITE_AVAIL(rsd->buffer);
+      _len   = avail > len ? len : avail;
 
-      fifo_write(rsd->buffer, buf, write_amt);
+      fifo_write(rsd->buffer, buf, _len);
       rsd_callback_unlock(rsd->rd);
-      return write_amt;
    }
    else
    {
-      size_t written = 0;
-      while (written < size && !rsd->has_error)
+      _len = 0;
+      while (_len < len && !rsd->has_error)
       {
          size_t avail;
          rsd_callback_lock(rsd->rd);
 
-         avail = fifo_write_avail(rsd->buffer);
+         avail = FIFO_WRITE_AVAIL(rsd->buffer);
 
          if (avail == 0)
          {
@@ -144,13 +143,13 @@ static ssize_t rs_write(void *data, const void *buf, size_t size)
          }
          else
          {
-            size_t write_amt = size - written > avail ? avail : size - written;
-            fifo_write(rsd->buffer, (const char*)buf + written, write_amt);
+            size_t write_amt = len - _len > avail ? avail : len - _len;
+            fifo_write(rsd->buffer, (const char*)buf + _len, write_amt);
             rsd_callback_unlock(rsd->rd);
-            written += write_amt;
+            _len += write_amt;
          }
       }
-      return written;
+      return _len;
    }
 }
 
@@ -209,22 +208,14 @@ static size_t rs_write_avail(void *data)
    if (rsd->has_error)
       return 0;
    rsd_callback_lock(rsd->rd);
-   val = fifo_write_avail(rsd->buffer);
+   val = FIFO_WRITE_AVAIL(rsd->buffer);
    rsd_callback_unlock(rsd->rd);
    return val;
 }
 
-static size_t rs_buffer_size(void *data)
-{
-   (void)data;
-   return 1024 * 4;
-}
-
-static bool rs_use_float(void *data)
-{
-   (void)data;
-   return false;
-}
+/* TODO/FIXME - implement? */
+static size_t rs_buffer_size(void *data) { return 1024 * 4; }
+static bool rs_use_float(void *data) { return false; }
 
 audio_driver_t audio_rsound = {
    rs_init,

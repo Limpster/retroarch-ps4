@@ -18,15 +18,20 @@
 #define __COCOA_COMMON_SHARED_H
 
 #include <Foundation/Foundation.h>
+#include <QuartzCore/QuartzCore.h>
 
-#ifdef HAVE_MENU
-#include "../../menu/menu_setting.h"
-#include "../../menu/menu_driver.h"
+#if TARGET_OS_IPHONE && defined(HAVE_COCOATOUCH)
+#include <UIKit/UIKit.h>
+#if TARGET_OS_TV
+#import <GameController/GameController.h>
+#endif
+#else
+#include <AppKit/AppKit.h>
 #endif
 
-#if defined(HAVE_COCOATOUCH)
-#define GLContextClass EAGLContext
-#define GLFrameworkID CFSTR("com.apple.opengles")
+#include "../../../retroarch.h"
+
+#if TARGET_OS_IPHONE && defined(HAVE_COCOATOUCH)
 #define RAScreen UIScreen
 
 #ifndef UIUserInterfaceIdiomTV
@@ -36,84 +41,42 @@
 #ifndef UIUserInterfaceIdiomCarPlay
 #define UIUserInterfaceIdiomCarPlay 3
 #endif
-#else
-#define GLContextClass NSOpenGLContext
-#define GLFrameworkID CFSTR("com.apple.opengl")
-#define RAScreen NSScreen
+
+#ifdef HAVE_IOS_SWIFT
+@class EmulatorKeyboardController;
+@class EmulatorTouchMouseHandler;
 #endif
-
-typedef enum apple_view_type {
-   APPLE_VIEW_TYPE_NONE,
-   APPLE_VIEW_TYPE_OPENGL_ES,
-   APPLE_VIEW_TYPE_OPENGL,
-   APPLE_VIEW_TYPE_VULKAN,
-   APPLE_VIEW_TYPE_METAL,
-} apple_view_type_t;
-
-#if defined(HAVE_COCOATOUCH)
-#include <UIKit/UIKit.h>
-
-#if TARGET_OS_TV
-#import <GameController/GameController.h>
-#endif
-
-/*********************************************/
-/* RAMenuBase                                */
-/* A menu class that displays RAMenuItemBase */
-/* objects.                                  */
-/*********************************************/
-@interface RAMenuBase : UITableViewController
-@property (nonatomic) NSMutableArray* sections;
-@property (nonatomic) BOOL hidesHeaders;
-@property (nonatomic) RAMenuBase* last_menu;
-@property (nonatomic) UILabel *osdmessage;
-
-- (id)initWithStyle:(UITableViewStyle)style;
-- (id)itemForIndexPath:(NSIndexPath*)indexPath;
-
-@end
 
 #if TARGET_OS_IOS
 @interface CocoaView : UIViewController
+
 #elif TARGET_OS_TV
 @interface CocoaView : GCEventViewController
 #endif
+
+#ifdef HAVE_IOS_SWIFT
+@property(nonatomic,strong) EmulatorKeyboardController *keyboardController;
+@property(nonatomic,assign) unsigned int keyboardModifierState;
+-(void)toggleCustomKeyboard;
+
+@property(nonatomic,strong) EmulatorTouchMouseHandler *mouseHandler;
+
+@property(nonatomic,strong) UIView *helperBarView;
+#endif
+
+#if TARGET_OS_IOS
+@property(readwrite) BOOL shouldLockCurrentInterfaceOrientation;
+@property(readwrite) UIInterfaceOrientation lockInterfaceOrientation;
+#endif
+
+@property(nonatomic,readwrite) CADisplayLink *displayLink;
+
 + (CocoaView*)get;
 @end
 
-@interface RetroArch_iOS : UINavigationController<UIApplicationDelegate,
-UINavigationControllerDelegate>
-
-@property (nonatomic) UIWindow* window;
-@property (nonatomic) NSString* documentsDirectory;
-@property (nonatomic) RAMenuBase* mainmenu;
-@property (nonatomic) int menu_count;
-
-+ (RetroArch_iOS*)get;
-
-- (void)showGameView;
-- (void)toggleUI;
-- (void)supportOtherAudioSessions;
-
-- (void)refreshSystemConfig;
-- (void)mainMenuPushPop: (bool)pushp;
-- (void)mainMenuRefresh;
-@end
-
 void get_ios_version(int *major, int *minor);
-
-#endif
-
-typedef struct
-{
-   char orientations[32];
-   unsigned orientation_flags;
-   char bluetooth_mode[64];
-} apple_frontend_settings_t;
-extern apple_frontend_settings_t apple_frontend_settings;
-
-#if defined(HAVE_COCOA) || defined(HAVE_COCOA_METAL)
-#include <AppKit/AppKit.h>
+#else
+#define RAScreen NSScreen
 
 @interface CocoaView : NSView
 
@@ -122,8 +85,11 @@ extern apple_frontend_settings_t apple_frontend_settings;
 - (void)display;
 #endif
 
-@end
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+@property(nonatomic,readwrite) CADisplayLink *displayLink API_AVAILABLE(macos(14.0));
+#endif
 
+@end
 #endif
 
 #define BOXSTRING(x) [NSString stringWithUTF8String:x]
@@ -131,6 +97,8 @@ extern apple_frontend_settings_t apple_frontend_settings;
 #define BOXUINT(x)   [NSNumber numberWithUnsignedInt:x]
 #define BOXFLOAT(x)  [NSNumber numberWithDouble:x]
 
+#if defined(__clang__)
+/* ARC is only available for Clang */
 #if __has_feature(objc_arc)
 #define RELEASE(x)   x = nil
 #define BRIDGE       __bridge
@@ -141,11 +109,35 @@ extern apple_frontend_settings_t apple_frontend_settings;
 #define BRIDGE
 #define UNSAFE_UNRETAINED
 #endif
+#else
+/* On compilers other than Clang (e.g. GCC), assume ARC 
+   is going to be unavailable */
+#define RELEASE(x)   [x release]; \
+   x = nil
+#define BRIDGE
+#define UNSAFE_UNRETAINED
+#endif
 
 void *nsview_get_ptr(void);
 
 void nsview_set_ptr(CocoaView *ptr);
 
-void *get_chosen_screen(void);
+bool cocoa_has_focus(void *data);
+
+void cocoa_show_mouse(void *data, bool state);
+
+void *cocoa_screen_get_chosen(void);
+
+bool cocoa_launch_game_by_filename(NSString *filename);
+
+#ifdef HAVE_COCOATOUCH
+float cocoa_screen_get_native_scale(void);
+#else
+float cocoa_screen_get_backing_scale_factor(void);
+#endif
+
+bool cocoa_get_metrics(
+      void *data, enum display_metric_types type,
+      float *value);
 
 #endif

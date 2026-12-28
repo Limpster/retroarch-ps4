@@ -28,17 +28,17 @@
 #endif
 
 #include <queues/fifo_queue.h>
-#include "../../retroarch.h"
+
+#include "../audio_driver.h"
 #include "../../verbosity.h"
 
 #include "../../tasks/tasks_internal.h"
 
 #include "switch_audio_compat.h"
 
-static const size_t thread_stack_size = 1024 * 8;
-static const int thread_preferred_cpu = 2;
-static const int channel_count = 2;
-static const size_t sample_size = sizeof(uint16_t);
+#define THREAD_STACK_SIZE (1024 * 8)
+#define THREAD_PREFERRED_CPU  2
+#define SAMPLE_SIZE sizeof(uint16_t)
 
 #define AUDIO_BUFFER_COUNT 2
 
@@ -77,7 +77,7 @@ static void mainLoop(void* data)
    if (!swa)
       return;
 
-   RARCH_LOG("[Audio]: start mainLoop cpu %u tid %u\n", svcGetCurrentProcessorNumber(), swa->thread.handle);
+   RARCH_LOG("[Switch audio] Start mainLoop cpu %u tid %u.\n", svcGetCurrentProcessorNumber(), swa->thread.handle);
 
    while (swa->running)
    {
@@ -97,7 +97,7 @@ static void mainLoop(void* data)
          if (R_FAILED(rc))
          {
             swa->running = false;
-            RARCH_LOG("[Audio]: audoutGetReleasedAudioOutBuffer failed: %d\n", (int)rc);
+            RARCH_LOG("[Switch audio] audoutGetReleasedAudioOutBuffer failed: %d.\n", (int)rc);
             break;
          }
          released_out_buffer->data_size = 0;
@@ -107,7 +107,7 @@ static void mainLoop(void* data)
 
       compat_mutex_lock(&swa->fifoLock);
 
-      avail    = fifo_read_avail(swa->fifo);
+      avail    = FIFO_READ_AVAIL(swa->fifo);
       to_write = MIN(avail, buf_avail);
       if (to_write > 0)
       {
@@ -129,7 +129,7 @@ static void mainLoop(void* data)
          rc = switch_audio_ipc_output_append_buffer(swa, released_out_buffer);
          if (R_FAILED(rc))
          {
-            RARCH_LOG("[Audio]: audoutAppendAudioOutBuffer failed: %d\n", (int)rc);
+            RARCH_LOG("[Switch audio] audoutAppendAudioOutBuffer failed: %d.\n", (int)rc);
          }
          released_out_buffer = NULL;
       }
@@ -142,7 +142,7 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
 {
    Result rc;
    unsigned i;
-   uint32_t prio;
+   int32_t prio;
 #ifndef HAVE_LIBNX
    char names[8][0x20];
    uint32_t num_names  = 0;
@@ -160,7 +160,7 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
    rc               = switch_audio_ipc_init();
    if (R_FAILED(rc))
    {
-      RARCH_LOG("[Audio]: audio init failed %d\n", (int)rc);
+      RARCH_LOG("[Switch audio] Audio init failed: %d.\n", (int)rc);
       free(swa);
       return NULL;
    }
@@ -169,7 +169,7 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
    rc = audoutStartAudioOut();
    if (R_FAILED(rc))
    {
-      RARCH_LOG("[Audio]: audio start init failed: %d\n", (int)rc);
+      RARCH_LOG("[Switch audio] Audio start init failed: %d.\n", (int)rc);
       goto fail_audio_ipc;
    }
 
@@ -180,7 +180,7 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
 
    if (num_names != 1)
    {
-	   RARCH_ERR("[Audio]: got back more than one AudioOut\n");
+	   RARCH_ERR("[Switch audio] Got back more than one AudioOut.\n");
 	   goto fail_audio_ipc;
    }
 
@@ -191,14 +191,14 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
 
    if (swa->output.num_channels != 2)
    {
-      RARCH_ERR("expected %d channels, got %d\n", 2,
+      RARCH_ERR("[Switch audio] Expected %d channels, got %d.\n", 2,
             swa->output.num_channels);
       goto fail_audio_output;
    }
 
    if (swa->output.sample_format != PCM_INT16)
    {
-      RARCH_ERR("expected PCM_INT16, got %d\n", swa->output.sample_format);
+      RARCH_ERR("[Switch audio] Expected PCM_INT16, got %d.\n", swa->output.sample_format);
       goto fail_audio_output;
    }
 
@@ -207,7 +207,7 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
 #endif
 
    *new_rate     = swa->sampleRate;
-   swa->fifoSize = (swa->sampleRate * sample_size * swa->latency) / 1000;
+   swa->fifoSize = (swa->sampleRate * SAMPLE_SIZE * swa->latency) / 1000;
 
    for (i = 0; i < AUDIO_BUFFER_COUNT; i++)
    {
@@ -244,22 +244,22 @@ static void *switch_thread_audio_init(const char *device, unsigned rate, unsigne
 
    compat_condvar_create(&swa->cond);
 
-   RARCH_LOG("[Audio]: switch_thread_audio_init device %s requested rate %hu rate %hu latency %hu block_frames %hu fifoSize %lu\n",
+   RARCH_LOG("[Switch audio] switch_thread_audio_init device %s requested rate %hu rate %hu latency %hu block_frames %hu fifoSize %lu.\n",
          device, rate, swa->sampleRate, swa->latency, block_frames, swa->fifoSize);
 
    svcGetThreadPriority(&prio, 0xffff8000);
-   rc = compat_thread_create(&swa->thread, &mainLoop, (void*)swa, thread_stack_size, prio - 1, thread_preferred_cpu);
+   rc = compat_thread_create(&swa->thread, &mainLoop, (void*)swa, THREAD_STACK_SIZE, prio - 1, THREAD_PREFERRED_CPU);
 
    if (R_FAILED(rc))
    {
-      RARCH_LOG("[Audio]: thread creation failed create %u\n", swa->thread.handle);
+      RARCH_LOG("[Switch audio] Thread creation failed create %u.\n", swa->thread.handle);
       swa->running = false;
       return NULL;
    }
 
    if (R_FAILED(compat_thread_start(&swa->thread)))
    {
-      RARCH_LOG("[Audio]: thread creation failed start %u\n", swa->thread.handle);
+      RARCH_LOG("[Switch audio] Thread creation failed start %u.\n", swa->thread.handle);
       compat_thread_close(&swa->thread);
       swa->running = false;
       return NULL;
@@ -274,13 +274,12 @@ fail_audio_output:
 fail_audio_ipc:
    switch_audio_ipc_finalize();
 fail:
-   free(swa); // freeing a null ptr is valid
+   free(swa); /* freeing a NULL ptr is valid */
    return NULL;
 }
 
 static bool switch_thread_audio_start(void *data, bool is_shutdown)
 {
-   /* RARCH_LOG("[Audio]: switch_thread_audio_start\n"); */
    switch_thread_audio_t *swa = (switch_thread_audio_t *)data;
 
    if (!swa)
@@ -338,9 +337,9 @@ static void switch_thread_audio_free(void *data)
    swa = NULL;
 }
 
-static ssize_t switch_thread_audio_write(void *data, const void *buf, size_t size)
+static ssize_t switch_thread_audio_write(void *data, const void *s, size_t len)
 {
-   size_t avail, written;
+   size_t avail, _len;
    switch_thread_audio_t *swa = (switch_thread_audio_t *)data;
 
    if (!swa || !swa->running)
@@ -349,19 +348,19 @@ static ssize_t switch_thread_audio_write(void *data, const void *buf, size_t siz
    if (swa->nonblock)
    {
       compat_mutex_lock(&swa->fifoLock);
-      avail = fifo_write_avail(swa->fifo);
-      written = MIN(avail, size);
-      if (written > 0)
-         fifo_write(swa->fifo, buf, written);
+      avail = FIFO_WRITE_AVAIL(swa->fifo);
+      _len  = MIN(avail, len);
+      if (_len > 0)
+         fifo_write(swa->fifo, s, _len);
       compat_mutex_unlock(&swa->fifoLock);
    }
    else
    {
-      written = 0;
-      while (written < size && swa->running)
+      _len = 0;
+      while (_len < len && swa->running)
       {
          compat_mutex_lock(&swa->fifoLock);
-         avail = fifo_write_avail(swa->fifo);
+         avail = FIFO_WRITE_AVAIL(swa->fifo);
          if (avail == 0)
          {
             compat_mutex_unlock(&swa->fifoLock);
@@ -372,15 +371,15 @@ static ssize_t switch_thread_audio_write(void *data, const void *buf, size_t siz
          }
          else
          {
-            size_t write_amt = MIN(size - written, avail);
-            fifo_write(swa->fifo, (const char*)buf + written, write_amt);
+            size_t write_amt = MIN(len - _len, avail);
+            fifo_write(swa->fifo, (const char*)s + _len, write_amt);
             compat_mutex_unlock(&swa->fifoLock);
-            written += write_amt;
+            _len += write_amt;
          }
       }
    }
 
-   return written;
+   return _len;
 }
 
 static bool switch_thread_audio_alive(void *data)
@@ -413,7 +412,7 @@ static size_t switch_thread_audio_write_avail(void *data)
    switch_thread_audio_t* swa = (switch_thread_audio_t*)data;
 
    compat_mutex_lock(&swa->fifoLock);
-   val = fifo_write_avail(swa->fifo);
+   val = FIFO_WRITE_AVAIL(swa->fifo);
    compat_mutex_unlock(&swa->fifoLock);
 
    return val;

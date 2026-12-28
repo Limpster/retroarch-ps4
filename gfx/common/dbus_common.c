@@ -19,6 +19,7 @@
 
 #ifdef HAVE_DBUS
 #include <dbus/dbus.h>
+/* TODO/FIXME - static globals */
 static DBusConnection* dbus_connection      = NULL;
 static unsigned int dbus_screensaver_cookie = 0;
 #endif
@@ -37,7 +38,7 @@ void dbus_ensure_connection(void)
 
     if (dbus_error_is_set(&err))
     {
-        RARCH_LOG("[DBus]: Failed to get DBus connection. Screensaver will not be suspended via DBus.\n");
+        RARCH_LOG("[DBus] Failed to get DBus connection. Screensaver will not be suspended via DBus.\n");
         dbus_error_free(&err);
     }
 
@@ -109,11 +110,11 @@ bool dbus_screensaver_inhibit(void)
 
    if (dbus_screensaver_cookie == 0)
    {
-      RARCH_ERR("[DBus]: Failed to suspend screensaver via DBus.\n");
+      RARCH_ERR("[DBus] Failed to suspend screensaver via DBus.\n");
    }
    else
    {
-      RARCH_LOG("[DBus]: Suspended screensaver via DBus.\n");
+      RARCH_LOG("[DBus] Suspended screensaver via DBus.\n");
    }
 
 #endif
