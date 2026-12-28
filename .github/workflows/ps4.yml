@@ -1,0 +1,82 @@
+name: PS4 build
+on:
+  push:
+    branches: [audiofix-build]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  base:
+    name: Toolchain + RetroArch
+    runs-on: ubuntu-24.04
+    outputs:
+      cores: ${{ steps.list.outputs.cores }}
+    env:
+      RA: /home/runner/w/ra
+      ROOT: /home/runner/w/ps4
+    steps:
+      - run: mkdir -p /home/runner/w && git clone -q --depth 1 -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" "$RA"
+      - run: sudo apt-get update -q && sudo apt-get install -yq clang-18 lld-18 llvm-18 nasm zstd && sudo ln -sf /usr/lib/llvm-18/bin/* /usr/local/bin/
+      - uses: actions/setup-go@v5
+        with: {go-version: stable, cache: false}
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: 8.0.x}
+      - id: tc
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/w/ps4/toolchain
+            /home/runner/w/ps4/pkgtool
+          key: toolchain-v1
+      - if: steps.tc.outputs.cache-hit != 'true'
+        run: $RA/ps4-build/toolchain.sh
+      - run: $RA/ps4-build/build-app.sh
+      - run: $RA/ps4-build/package.sh menu
+      - run: tar -C /home/runner -c --exclude=w/ra/.git --exclude=w/ps4/release --exclude=w/ps4/pkg-menu w | zstd -T0 -q -o base.tar.zst; ls -la base.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: {name: base, path: base.tar.zst, compression-level: 0, retention-days: 1}
+      - uses: actions/upload-artifact@v4
+        with: {name: RetroArch-Menu-PKG, path: /home/runner/w/ps4/release/*.pkg}
+      - id: list
+        run: echo "cores=$(cut -d'|' -f1 $RA/ps4-build/cores.txt | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+  core:
+    name: ${{ matrix.core }}
+    needs: base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ${{ fromJSON(needs.base.outputs.cores) }}
+    env:
+      RA: /home/runner/w/ra
+      ROOT: /home/runner/w/ps4
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: base}
+      - run: sudo apt-get update -q && sudo apt-get install -yq clang-18 lld-18 llvm-18 nasm zstd bsdextrautils && sudo ln -sf /usr/lib/llvm-18/bin/* /usr/local/bin/
+      - run: zstd -dc base.tar.zst | tar -C /home/runner -x && rm base.tar.zst
+      - run: $RA/ps4-build/build-core.sh ${{ matrix.core }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "core-${{ matrix.core }}", path: /home/runner/w/ps4/out/cores/*.self, retention-days: 3}
+  complete:
+    name: Komplettpaket
+    needs: [base, core]
+    if: ${{ !cancelled() && needs.base.result == 'success' }}
+    runs-on: ubuntu-24.04
+    env:
+      RA: /home/runner/w/ra
+      ROOT: /home/runner/w/ps4
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: base}
+      - run: zstd -dc base.tar.zst | tar -C /home/runner -x && rm base.tar.zst
+      - uses: actions/setup-dotnet@v4
+        with: {dotnet-version: 8.0.x}
+      - uses: actions/download-artifact@v4
+        with: {pattern: core-*, merge-multiple: true, path: /home/runner/w/ps4/out/cores}
+      - run: ls -la $ROOT/out/cores; echo "$(ls $ROOT/out/cores | wc -l) Cores im Paket" >> "$GITHUB_STEP_SUMMARY"; $RA/ps4-build/package.sh full
+      - uses: actions/upload-artifact@v4
+        with: {name: RetroArch-Komplett-PKG, path: /home/runner/w/ps4/release/*.pkg}
+      - uses: actions/upload-artifact@v4
+        with: {name: Alle-Cores, path: /home/runner/w/ps4/out/cores/*.self}

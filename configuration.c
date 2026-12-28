@@ -690,7 +690,7 @@ const char *config_get_default_audio(void)
 #if defined(VITA)
          return "vita";
 #elif defined(ORBIS)
-         return "orbis";
+         return "ps4";
 #else
          return "psp";
 #endif

@@ -322,7 +322,7 @@ static const audio_driver_t *audio_drivers[] = {
 #ifdef EMSCRIPTEN
    &audio_rwebaudio,
 #endif
-#if defined(PSP) || defined(VITA) || defined(ORBIS)
+#if defined(PSP) || defined(VITA) || (defined(ORBIS) && !defined(HAVE_OOSDK))
   &audio_psp,
 #endif
 #if defined(ORBIS) && defined(HAVE_OOSDK)

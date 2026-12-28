@@ -135,6 +135,17 @@ static void orbis_boot_logf(const char *fmt, ...)
    sceKernelDebugOutText(0, line);
 }
 
+/* On-screen notification: the only start-up diagnostics a user sees. */
+static void orbis_boot_notify(const char *msg)
+{
+   static OrbisNotificationRequest req;
+   memset(&req, 0, sizeof(req));
+   req.type     = NotificationRequest;
+   req.targetId = -1;
+   strncpy(req.message, msg, sizeof(req.message) - 1);
+   sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
+
 /* sceKernelLoadStartModule returns a handle or a negative error code
  * in an unsigned type, so compare it as signed. */
 static SceKernelModule orbis_load_module(const char *name,
@@ -221,9 +232,16 @@ int main(int argc, char *argv[])
    if ((int32_t)s_piglet_module < 0 || (int32_t)s_shacc_module < 0)
    {
       orbis_boot_logf("piglet/shacc not loaded, exiting\n");
+      char msg[256];
+      snprintf(msg, sizeof(msg),
+            "RetroArch: Grafikmodul fehlt\nPiglet 0x%08X\nShacc 0x%08X\nNach /data/self/system/common/lib/ kopieren",
+            (uint32_t)s_piglet_module, (uint32_t)s_shacc_module);
+      orbis_boot_notify(msg);
+      sceKernelUsleep(6000000);
       return -1;
    }
 
+   orbis_boot_notify("RetroArch: Grafikmodule OK, starte");
    sceSystemServiceHideSplashScreen();
 
 #if defined(HAVE_LIBORBIS)
@@ -319,7 +337,9 @@ static void frontend_orbis_get_environment_settings(int *argc, char *argv[],
    RARCH_LOG("port dir: [%s]\n", g_defaults.dirs[DEFAULT_DIR_PORT]);
 
    /* bundle data */
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE], CORE_PATH,
+   /* The all-in-one package carries its cores in /app0/cores. */
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE],
+         path_is_directory(EBOOT_PATH "cores") ? EBOOT_PATH : CORE_PATH,
          CORE_DIR, sizeof(g_defaults.dirs[DEFAULT_DIR_CORE]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE_INFO], CORE_INFO_PATH,
          "info", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]));
