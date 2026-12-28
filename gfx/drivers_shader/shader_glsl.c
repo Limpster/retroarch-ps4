@@ -40,7 +40,7 @@
 #include "../../retroarch.h"
 #include "../../verbosity.h"
 
-#if defined(ORBIS)
+#if defined(ORBIS) && !defined(HAVE_OOSDK)
 #include "../../deps/xxHash/xxhash.h"
 #endif
 
@@ -283,7 +283,7 @@ static void gl_glsl_print_linker_log(GLuint obj)
    free(info_log);
 }
 
-#if defined(ORBIS)
+#if defined(ORBIS) && !defined(HAVE_OOSDK)
 void glPigletGetShaderBinarySCE(GLuint program, GLsizei bufSize, GLsizei* length, GLenum* binaryFormat, void* binary);
 
 static const XXH64_hash_t gl_glsl_hash_shader(
@@ -432,7 +432,7 @@ static bool gl_glsl_compile_shader(glsl_shader_data_t *glsl,
    source[2] = glsl->alias_define;
    source[3] = program;
 
-#if defined(ORBIS)
+#if defined(ORBIS) && !defined(HAVE_OOSDK)
    {
       char save_path[250];
       XXH64_hash_t const hash =

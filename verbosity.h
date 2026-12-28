@@ -26,7 +26,7 @@
 #include "config.h"
 #endif
 
-#ifdef ORBIS
+#if defined(ORBIS) && !defined(HAVE_OOSDK)
 #include <debugnet.h>
 #endif
 
@@ -62,7 +62,7 @@ void logger_send_v(const char *__format, va_list args);
 
 #ifdef IS_SALAMANDER
 
-#ifdef ORBIS
+#if defined(ORBIS) && !defined(HAVE_OOSDK)
 #define RARCH_DBG(...) do { \
    debugNetPrintf(DEBUGNET_DEBUG,"" __VA_ARGS__); \
 } while (0)
@@ -142,7 +142,7 @@ void logger_send_v(const char *__format, va_list args);
 #endif
 #else /* IS_SALAMANDER */
 
-#ifdef ORBIS
+#if defined(ORBIS) && !defined(HAVE_OOSDK)
 #define RARCH_DBG(...) do { \
    debugNetPrintf(DEBUGNET_DEBUG,"" __VA_ARGS__); \
 } while (0)

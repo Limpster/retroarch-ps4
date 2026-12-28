@@ -23,9 +23,18 @@
 #endif
 
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 
-#if defined(HAVE_LIBORBIS)
+#if defined(HAVE_OOSDK)
+#include <unistd.h>
+#include <sys/stat.h>
+#include <signal.h>
+#include <orbis/libkernel.h>
+#include <orbis/SystemService.h>
+#include <orbis/UserService.h>
+#include <orbis/Sysmodule.h>
+#elif defined(HAVE_LIBORBIS)
 #include <kernel.h>
 #include <systemservice.h>
 #include <orbis2d.h>
@@ -37,16 +46,8 @@
 #include <debugnet.h>
 #include <orbisFile.h>
 #endif
-
-#include <signal.h>
-#include <unistd.h>
-#include <orbis/libkernel.h>
-#include <libSceUserService.h>
-#include <libSceSystemService.h>
-#include <libSceSysmodule.h>
-#include <libSceLibcInternal.h>
 #include <defines/ps4_defines.h>
-#include <user_mem.h>
+#include "../../memory/ps4/user_mem.h"
 
 #include <pthread.h>
 
@@ -64,10 +65,19 @@
 #include "../frontend_driver.h"
 #include "../../defaults.h"
 #include "../../file_path_special.h"
-#include "../../paths.h"
 #include "../../retroarch.h"
+#include "../../runloop.h"
+#include "../../paths.h"
 #include "../../verbosity.h"
 
+#if defined(HAVE_LIBORBIS)
+#define CONTENT_PATH_ARG_INDEX 2
+#define EBOOT_PATH "host0:app"
+#define USER_PATH "host0:app/data/retroarch/"
+#define CORE_PATH EBOOT_PATH
+#define CORE_DIR ""
+#define CORE_INFO_PATH EBOOT_PATH
+#else
 #define CONTENT_PATH_ARG_INDEX 1
 #define EBOOT_PATH "/app0/"
 #define USER_PATH "/data/retroarch/"
@@ -76,22 +86,213 @@
 #if defined(BUNDLE_CORES)
 #define CORE_PATH EBOOT_PATH
 #else
-#define CORE_PATH "/data/self/retroarch/"
+/* Cores are whole RetroArch executables, so each RetroArch version keeps
+ * its own. They have to stay below /data/self/. */
+#define CORE_PATH "/data/self/retroarch-1.22/"
+#endif
 #endif
 #define MODULE_PATH "/data/self/system/common/lib/"
+/* Settings, playlists and caches; saves, states and BIOS files are shared
+ * with an older installation in USER_PATH. */
+#define SETTINGS_PATH "/data/retroarch-1.22/"
 #define MODULE_PATH_EXT "/app0/sce_module/"
 
-static char eboot_path[512]     = {0};
+#if defined(IS_SALAMANDER)
+int salamander_main(int argc, char **argv);
+#else
+int rarch_main(int argc, char *argv[], void *data);
+void main_exit(void *args);
+#endif
+
+#if defined(HAVE_LIBORBIS)
+typedef struct OrbisGlobalConf
+{
+	Orbis2dConfig *conf;
+	OrbisPadConfig *confPad;
+	OrbisAudioConfig *confAudio;
+	OrbisKeyboardConfig *confKeyboard;
+	ps4LinkConfiguration *confLink;
+	int orbisLinkFlag;
+}OrbisGlobalConf;
+
+OrbisGlobalConf *myConf;
+#endif
+
+static char eboot_path[512];
+static char user_path[512];
 SceKernelModule s_piglet_module;
 SceKernelModule s_shacc_module;
 
 static enum frontend_fork orbis_fork_mode = FRONTEND_FORK_NONE;
 
-#define MEM_SIZE (3UL * 1024 * 1024 * 1024) /* 2600 MiB */
-#define MEM_ALIGN (16UL * 1024)
+/* Start-up diagnostics, before the logger exists: to the kernel log
+ * (GoldHEN klog, port 3232), which needs neither the filesystem nor
+ * stdout. */
+static void orbis_boot_logf(const char *fmt, ...)
+{
+   char line[512];
+   va_list ap;
 
-/* TODO/FIXME: INCLUDING <orbislink.h> produces duplication errors */
-int initOrbisLinkAppVanillaGl(void);
+   va_start(ap, fmt);
+   vsnprintf(line, sizeof(line), fmt, ap);
+   va_end(ap);
+
+   sceKernelDebugOutText(0, "[RA boot] ");
+   sceKernelDebugOutText(0, line);
+}
+
+/* On-screen notification: the only start-up diagnostics a user sees. */
+static void orbis_boot_notify(const char *msg)
+{
+   static OrbisNotificationRequest req;
+   memset(&req, 0, sizeof(req));
+   req.type     = NotificationRequest;
+   req.targetId = -1;
+   strncpy(req.message, msg, sizeof(req.message) - 1);
+   sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
+
+/* sceKernelLoadStartModule returns a handle or a negative error code
+ * in an unsigned type, so compare it as signed. */
+static SceKernelModule orbis_load_module(const char *name,
+      const char *const *dirs, size_t num_dirs)
+{
+   size_t i;
+   int32_t handle = -1;
+
+   for (i = 0; i < num_dirs; i++)
+   {
+      char path[PATH_MAX_LENGTH];
+      int start_res = 0;
+
+      snprintf(path, sizeof(path), "%s%s", dirs[i], name);
+      handle = (int32_t)sceKernelLoadStartModule(path, 0, NULL, 0, NULL,
+            &start_res);
+      orbis_boot_logf("load %s -> 0x%08X (start %d)\n", path,
+            (uint32_t)handle, start_res);
+      if (handle >= 0)
+         break;
+   }
+
+   return (SceKernelModule)handle;
+}
+
+#ifdef __cplusplus
+extern "C"
+#endif
+int main(int argc, char *argv[])
+{
+   int ret;
+   char *modules[] = {
+     "libSceSysCore",
+     "libSceMbus",
+     "libSceIpmi",
+     "libSceSystemService",
+     "libSceUserService",
+     "libSceNetCtl",
+     "libSceNet",
+     "libSceAudioOut",
+     "libScePad",
+#if defined(HAVE_MOUSE)
+     "libSceMouse",
+#endif
+#if defined(HAVE_KEYBOARD)
+     "libSceKeyboard",
+#endif
+   };
+
+   char file_path[PATH_MAX_LENGTH];
+   char module_path[PATH_MAX_LENGTH];
+   int len = sizeof(modules) / sizeof(modules[0]);
+   const char *sandbox_word = sceKernelGetFsSandboxRandomWord();
+   if (sandbox_word)
+      snprintf(module_path, sizeof(module_path), "/%s/common/lib", sandbox_word);
+   else
+      snprintf(module_path, sizeof(module_path), "/%s/common/lib", "system");
+
+   orbis_boot_logf("argc %d, sandbox %s\n", argc,
+         sandbox_word ? sandbox_word : "(none)");
+   for (int i = 0; i < argc; i++)
+      orbis_boot_logf("  argv[%d] = %s\n", i, argv[i] ? argv[i] : "(null)");
+
+   for (int i = 0; i < len; i++)
+   {
+       snprintf(file_path, sizeof(file_path), "%s/%s.sprx", module_path, modules[i]);
+       ret = (int)sceKernelLoadStartModule(file_path, 0, NULL, 0, NULL, NULL);
+       orbis_boot_logf("load %s -> 0x%08X\n", file_path, (uint32_t)ret);
+   }
+
+   {
+      char system_dir[PATH_MAX_LENGTH];
+      const char *dirs[3];
+
+      snprintf(system_dir, sizeof(system_dir), "%s/", module_path);
+      dirs[0] = MODULE_PATH;
+      dirs[1] = MODULE_PATH_EXT;
+      dirs[2] = system_dir;
+
+      s_piglet_module = orbis_load_module("libScePigletv2VSH.sprx", dirs, 3);
+      s_shacc_module  = orbis_load_module("libSceShaccVSH.sprx", dirs, 3);
+   }
+
+   if ((int32_t)s_piglet_module < 0 || (int32_t)s_shacc_module < 0)
+   {
+      orbis_boot_logf("piglet/shacc not loaded, exiting\n");
+      char msg[256];
+      snprintf(msg, sizeof(msg),
+            "RetroArch: Grafikmodul fehlt\nPiglet 0x%08X\nShacc 0x%08X\nNach /data/self/system/common/lib/ kopieren",
+            (uint32_t)s_piglet_module, (uint32_t)s_shacc_module);
+      orbis_boot_notify(msg);
+      sceKernelUsleep(6000000);
+      return -1;
+   }
+
+   /* Piglet's shader cache directory has to exist before the context. */
+   mkdir(SETTINGS_PATH, 0777);
+   mkdir(SETTINGS_PATH "temp", 0777);
+
+#if defined(HAVE_STATIC_DUMMY)
+   if (access(CORE_PATH CORE_DIR, F_OK) != 0)
+      orbis_boot_notify("RetroArch: keine Cores gefunden\n"
+            "Paket \"RetroArch Cores\" installieren und einmal starten");
+   else
+#endif
+   orbis_boot_notify("RetroArch: Grafikmodule OK, starte");
+   sceSystemServiceHideSplashScreen();
+
+#if defined(HAVE_LIBORBIS)
+	uintptr_t intptr=0;
+	sscanf(argv[1],"%p",&intptr);
+	myConf=(OrbisGlobalConf *)intptr;
+	ret=ps4LinkInitWithConf(myConf->confLink);
+	if(!ret)
+	{
+		ps4LinkFinish();
+		return -1;
+	}
+#endif
+
+#if defined(IS_SALAMANDER)
+   salamander_main(argc, argv);
+#else
+   rarch_main(argc, argv, NULL);
+   int status;
+   for (;;)
+   {
+      status = runloop_iterate();
+      task_queue_check();
+
+      if (status == -1)
+      {
+         break;
+      }
+   }
+   main_exit(NULL);
+#endif
+
+   kill(getpid(), SIGTERM);
+   return 0;
+}
 
 #if defined(HAVE_TAUON_SDK)
 void catchReturnFromMain(int exit_code)
@@ -100,26 +301,69 @@ void catchReturnFromMain(int exit_code)
 }
 #endif
 
-static void frontend_orbis_get_env(int *argc, char *argv[],
+static void frontend_orbis_get_environment_settings(int *argc, char *argv[],
       void *args, void *params_data)
 {
    unsigned i;
-   char user_path[512];
    struct rarch_main_wrap *params = NULL;
+
+   (void)args;
+
+#ifndef IS_SALAMANDER
+#if defined(HAVE_LOGGER)
+   logger_init();
+#elif defined(HAVE_FILE_LOGGER)
+   retro_main_log_file_init(SETTINGS_PATH "temp/retroarch-log.txt", false);
+#endif
+#endif
+
+   int ret;
+
+   sceSystemServiceHideSplashScreen();
+
+#if defined(HAVE_LIBORBIS)
+	uintptr_t intptr=0;
+	sscanf(argv[1],"%p",&intptr);
+   argv[1] = NULL;
+	myConf=(OrbisGlobalConf *)intptr;
+	ret=ps4LinkInitWithConf(myConf->confLink);
+	if(!ret)
+	{
+		ps4LinkFinish();
+		return;
+	}
+   orbisFileInit();
+   orbisPadInitWithConf(myConf->confPad);
+   scePadClose(myConf->confPad->padHandle);
+#else
+   SceUserServiceInitializeParams param;
+   memset(&param, 0, sizeof(param));
+   param.priority = SCE_KERNEL_PRIO_FIFO_DEFAULT;
+   sceUserServiceInitialize(&param);
+#endif
 
    strlcpy(eboot_path, EBOOT_PATH, sizeof(eboot_path));
    strlcpy(g_defaults.dirs[DEFAULT_DIR_PORT], eboot_path, sizeof(g_defaults.dirs[DEFAULT_DIR_PORT]));
-   strlcpy(user_path, USER_PATH, sizeof(user_path));
+   strlcpy(user_path, SETTINGS_PATH, sizeof(user_path));
+   /* Core info, menu themes, databases, shaders and overlays come with the
+    * RetroArch package. A core is launched from the menu and still has that
+    * package as /app0. */
+   const bool bundled = path_is_directory(EBOOT_PATH "assets");
+
+   RARCH_LOG("port dir: [%s]\n", g_defaults.dirs[DEFAULT_DIR_PORT]);
 
    /* bundle data */
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE], CORE_PATH,
-         CORE_DIR, sizeof(g_defaults.dirs[DEFAULT_DIR_CORE]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE_INFO], CORE_INFO_PATH,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE],
+         CORE_PATH, CORE_DIR, sizeof(g_defaults.dirs[DEFAULT_DIR_CORE]));
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE_INFO],
+         bundled ? EBOOT_PATH : CORE_INFO_PATH,
          "info", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]));
    /* user data*/
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_ASSETS], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_ASSETS],
+         bundled ? EBOOT_PATH : user_path,
          "assets", sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_DATABASE], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_DATABASE],
+         bundled ? EBOOT_PATH : user_path,
          "database/rdb", sizeof(g_defaults.dirs[DEFAULT_DIR_DATABASE]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CHEATS], user_path,
          "cheats", sizeof(g_defaults.dirs[DEFAULT_DIR_CHEATS]));
@@ -129,21 +373,24 @@ static void frontend_orbis_get_env(int *argc, char *argv[],
          "downloads", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_ASSETS]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_PLAYLIST], user_path,
          "playlists", sizeof(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_REMAP], g_defaults.dirs[DEFAULT_DIR_MENU_CONFIG],
-         "remaps", sizeof(g_defaults.dirs[DEFAULT_DIR_REMAP]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SRAM], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_REMAP], user_path,
+         "config/remaps", sizeof(g_defaults.dirs[DEFAULT_DIR_REMAP]));
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SRAM], USER_PATH,
          "savefiles", sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], USER_PATH,
          "savestates", sizeof(g_defaults.dirs[DEFAULT_DIR_SAVESTATE]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SYSTEM], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SYSTEM], USER_PATH,
          "system", sizeof(g_defaults.dirs[DEFAULT_DIR_SYSTEM]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SHADER], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SHADER],
+         bundled ? EBOOT_PATH : user_path,
 	       "shaders", sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CACHE], user_path,
          "temp", sizeof(g_defaults.dirs[DEFAULT_DIR_CACHE]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_OVERLAY], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_OVERLAY],
+         bundled ? EBOOT_PATH : user_path,
          "overlays", sizeof(g_defaults.dirs[DEFAULT_DIR_OVERLAY]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY],
+         bundled ? EBOOT_PATH : user_path,
          "overlays/keyboards", sizeof(g_defaults.dirs[DEFAULT_DIR_OSK_OVERLAY]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_THUMBNAILS], user_path,
          "thumbnails", sizeof(g_defaults.dirs[DEFAULT_DIR_THUMBNAILS]));
@@ -156,9 +403,28 @@ static void frontend_orbis_get_env(int *argc, char *argv[],
 
 #ifndef IS_SALAMANDER
    params          = (struct rarch_main_wrap*)params_data;
-   params->flags  |=   RARCH_MAIN_WRAP_FLAG_VERBOSE;
+   params->flags  |= RARCH_MAIN_WRAP_FLAG_VERBOSE;
 
-   if (!string_is_empty(argv[CONTENT_PATH_ARG_INDEX]))
+   /* The frontend that launched this core passes the content among its
+    * arguments; take the first argument that names an existing file
+    * other than an executable. */
+   const char *content_arg = NULL;
+   if (argc && argv)
+   {
+      for (i = 0; i < (unsigned)*argc; i++)
+      {
+         const char *arg = argv[i];
+         RARCH_LOG("argv[%u]: %s\n", i, arg ? arg : "(null)");
+         if (!content_arg && !string_is_empty(arg)
+               && !string_is_equal(arg, eboot_path)
+               && !string_ends_with(arg, ".self")
+               && !string_ends_with(arg, ".bin")
+               && path_is_valid(arg))
+            content_arg = arg;
+      }
+   }
+
+   if (content_arg)
    {
       static char path[PATH_MAX_LENGTH] = {0};
       struct rarch_main_wrap      *args =
@@ -166,50 +432,65 @@ static void frontend_orbis_get_env(int *argc, char *argv[],
 
       if (args)
       {
-         strlcpy(path, argv[CONTENT_PATH_ARG_INDEX], sizeof(path));
+         strlcpy(path, content_arg, sizeof(path));
 
-         params->flags       &= ~(RARCH_MAIN_WRAP_FLAG_VERBOSE
+         args->flags         &= ~(RARCH_MAIN_WRAP_FLAG_VERBOSE
                                 | RARCH_MAIN_WRAP_FLAG_NO_CONTENT);
-         params->flags       |=   RARCH_MAIN_WRAP_FLAG_TOUCHED;
+         args->flags         |=   RARCH_MAIN_WRAP_FLAG_TOUCHED;
          args->config_path    = NULL;
          args->sram_path      = NULL;
          args->state_path     = NULL;
          args->content_path   = path;
          args->libretro_path  = NULL;
+
+         RARCH_LOG("Auto-start game %s.\n", path);
       }
    }
+#endif
 
-   dir_check_defaults("host0:app/custom.ini");
+#ifndef IS_SALAMANDER
+   dir_check_defaults(SETTINGS_PATH "custom.ini");
 #endif
 }
 
-static void frontend_orbis_deinit(void *data) { }
-static void frontend_orbis_shutdown(bool unused) { }
-
-static bool frontend_orbis_init_app(void)
+static void frontend_orbis_deinit(void *data)
 {
-	if (initOrbisLinkAppVanillaGl() == 0)
-	{
-		debugNetInit(PC_DEVELOPMENT_IP_ADDRESS,PC_DEVELOPMENT_UDP_PORT,3);
-		debugNetPrintf(DEBUGNET_INFO,"Ready to have a lot of fun\n");
-		sceSystemServiceHideSplashScreen();
-		return true;
-	}
-	return false;
+   (void)data;
+#ifndef IS_SALAMANDER
+   verbosity_disable();
+#ifdef HAVE_FILE_LOGGER
+   retro_main_log_file_deinit();
+#endif
+
+#endif
+#if defined(HAVE_LIBORBIS)
+	ps4LinkFinish();
+#endif
+}
+
+static void frontend_orbis_shutdown(bool unused)
+{
+   (void)unused;
+   return;
 }
 
 static void frontend_orbis_init(void *data)
 {
-   frontend_orbis_init_app();
-   sceSysmoduleLoadModuleInternal(SCE_SYSMODULE_INTERNAL_AUDIO_OUT);
-   verbosity_enable();
+
 }
 
 static void frontend_orbis_exec(const char *path, bool should_load_game)
 {
    int ret;
    char argp[512] = {0};
-   int   args     = 0;
+   int   args = 0;
+
+#if !defined(HAVE_LIBORBIS)
+   SceKernelStat sb;
+   sceKernelStat(path, &sb);
+   if (!(sb.st_mode & S_IXUSR))
+      sceKernelChmod(path, S_IRWXU);
+#endif
 
 #ifndef IS_SALAMANDER
    if (should_load_game && !path_is_empty(RARCH_PATH_CONTENT))
@@ -222,8 +503,15 @@ static void frontend_orbis_exec(const char *path, bool should_load_game)
          NULL
       };
       args = 2;
+      RARCH_LOG("Attempt to load executable: %d [%s].\n", args, argp);
+      ret = sceSystemServiceLoadExec(path, (char *const *)argp);
    }
+   else
 #endif
+   {
+      ret =  sceSystemServiceLoadExec(path, NULL);
+   }
+   //RARCH_LOG("Attempt to load executable: [%d].\n", ret);
 }
 
 #ifndef IS_SALAMANDER
@@ -232,12 +520,15 @@ static bool frontend_orbis_set_fork(enum frontend_fork fork_mode)
    switch (fork_mode)
    {
       case FRONTEND_FORK_CORE:
+         RARCH_LOG("FRONTEND_FORK_CORE\n");
          orbis_fork_mode  = fork_mode;
          break;
       case FRONTEND_FORK_CORE_WITH_ARGS:
+         RARCH_LOG("FRONTEND_FORK_CORE_WITH_ARGS\n");
          orbis_fork_mode  = fork_mode;
          break;
       case FRONTEND_FORK_RESTART:
+         RARCH_LOG("FRONTEND_FORK_RESTART\n");
          /* NOTE: We don't implement Salamander, so just turn
           * this into FRONTEND_FORK_CORE. */
          orbis_fork_mode  = FRONTEND_FORK_CORE;
@@ -273,11 +564,10 @@ static void frontend_orbis_exitspawn(char *s, size_t len, char *args)
 
 static int frontend_orbis_get_rating(void)
 {
-   /* TODO/FIXME - needs a different rating */
-   return 6;
+   return 6; /* Go with a conservative figure for now. */
 }
 
-enum frontend_architecture frontend_orbis_get_arch(void)
+enum frontend_architecture frontend_orbis_get_architecture(void)
 {
    return FRONTEND_ARCH_X86_64;
 }
@@ -290,6 +580,13 @@ static int frontend_orbis_parse_drive_list(void *data, bool load_content)
       MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR :
       MENU_ENUM_LABEL_FILE_BROWSER_DIRECTORY;
 
+#if defined(HAVE_LIBORBIS)
+   menu_entries_append(list,
+         "host0:app",
+         msg_hash_to_str(MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR),
+         enum_idx,
+         FILE_TYPE_DIRECTORY, 0, 0, NULL);
+#else
    menu_entries_append(list,
          "/",
          msg_hash_to_str(MENU_ENUM_LABEL_FILE_DETECT_CORE_LIST_PUSH_DIR),
@@ -308,25 +605,26 @@ static int frontend_orbis_parse_drive_list(void *data, bool load_content)
          enum_idx,
          FILE_TYPE_DIRECTORY, 0, 0, NULL);
 #endif
+#endif
    return 0;
 }
 
-static size_t frontend_orbis_get_mem_total(void)
+static uint64_t frontend_orbis_get_mem_total(void)
 {
   size_t max_mem = 0, cur_mem = 0;
   get_user_mem_size(&max_mem, &cur_mem);
   return max_mem;
 }
 
-static size_t frontend_orbis_get_mem_used(void)
+static uint64_t frontend_orbis_get_mem_free(void)
 {
   size_t max_mem = 0, cur_mem = 0;
   get_user_mem_size(&max_mem, &cur_mem);
-  return cur_mem;
+  return max_mem > cur_mem ? max_mem - cur_mem : 0;
 }
 
 frontend_ctx_driver_t frontend_ctx_orbis = {
-   frontend_orbis_get_env,
+   frontend_orbis_get_environment_settings,
    frontend_orbis_init,
    frontend_orbis_deinit,
    frontend_orbis_exitspawn,
@@ -341,12 +639,12 @@ frontend_ctx_driver_t frontend_ctx_orbis = {
    NULL,                         /* get_name */
    NULL,                         /* get_os */
    frontend_orbis_get_rating,
-   NULL,                         /* content_loaded */
-   frontend_orbis_get_arch,
+   NULL,                         /* load_content */
+   frontend_orbis_get_architecture,
    NULL,
    frontend_orbis_parse_drive_list,
    frontend_orbis_get_mem_total,
-   frontend_orbis_get_mem_used,
+   frontend_orbis_get_mem_free,
    NULL,                         /* install_signal_handler */
    NULL,                         /* get_sighandler_state */
    NULL,                         /* set_sighandler_state */

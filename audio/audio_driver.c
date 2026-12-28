@@ -175,8 +175,11 @@ audio_driver_t *audio_drivers[] = {
 #if defined(HAVE_AUDIOWORKLET)
    &audio_audioworklet,
 #endif
-#if defined(PSP) || defined(VITA) || defined(ORBIS)
+#if defined(PSP) || defined(VITA) || (defined(ORBIS) && !defined(HAVE_OOSDK))
   &audio_psp,
+#endif
+#if defined(ORBIS) && defined(HAVE_OOSDK)
+  &audio_ps4,
 #endif
 #if defined(PS2)
   &audio_ps2,

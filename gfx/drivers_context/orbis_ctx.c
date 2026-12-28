@@ -158,7 +158,7 @@ static void *orbis_ctx_init(void *video_driver)
 
 #if defined(HAVE_OOSDK)
    memset(&ctx_orbis->shdr_cache_config, 0, sizeof(ctx_orbis->shdr_cache_config));
-   shdr_cache_dir                   = "/data/retroarch/temp/";
+   shdr_cache_dir                   = "/data/retroarch-1.22/temp/";
    ctx_orbis->shdr_cache_config.ver = 0x00010064;
    snprintf(ctx_orbis->shdr_cache_config.cache_dir,
          strlen(shdr_cache_dir) + 1, "%s",
@@ -355,15 +355,11 @@ const gfx_ctx_driver_t orbis_ctx = {
     false, /* has_windowed */
     orbis_ctx_swap_buffers,
     orbis_ctx_input_driver,
-#ifdef HAVE_EGL
-    egl_get_proc_address,
-#else
-    NULL,
-#endif
+    orbis_ctx_get_proc_address,
     NULL,
     NULL,
     NULL,
-    "egl_orbis",
+    "orbis",
     orbis_ctx_get_flags,
     orbis_ctx_set_flags,
     orbis_ctx_bind_hw_render,

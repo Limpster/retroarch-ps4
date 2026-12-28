@@ -914,8 +914,14 @@
 #define DEFAULT_GLOBAL_CORE_OPTIONS false
 #define DEFAULT_AUTO_SHADERS_ENABLE true
 
+#if defined(ORBIS) && defined(HAVE_OOSDK)
+/* Keep finding the saves of the 1.8.8 port, which did not sort them */
+#define DEFAULT_SORT_SAVEFILES_ENABLE false
+#define DEFAULT_SORT_SAVESTATES_ENABLE false
+#else
 #define DEFAULT_SORT_SAVEFILES_ENABLE true
 #define DEFAULT_SORT_SAVESTATES_ENABLE true
+#endif
 #define DEFAULT_SORT_SAVEFILES_BY_CONTENT_ENABLE false
 #define DEFAULT_SORT_SAVESTATES_BY_CONTENT_ENABLE false
 #define DEFAULT_SORT_SCREENSHOTS_BY_CONTENT_ENABLE false

@@ -40,6 +40,10 @@
 #include <stdarg.h>
 #include <time.h>
 
+#if defined(ORBIS) && defined(HAVE_OOSDK)
+#include <orbis/libkernel.h>
+#endif
+
 #ifdef _MSC_VER
 #include <compat/msvc.h>
 #endif
@@ -338,6 +342,19 @@ void RARCH_LOG_V(const char *tag, const char *fmt, va_list ap)
 #endif /* TARGET_OS_MAC */
 #if defined(HAVE_LIBNX)
    mutexLock(&g_verbosity->mtx);
+#endif
+#if defined(ORBIS) && defined(HAVE_OOSDK)
+   {
+      /* Mirror to the kernel log, readable over GoldHEN's klog */
+      char line[1024];
+      va_list ap_copy;
+      va_copy(ap_copy, ap);
+      vsnprintf(line, sizeof(line), fmt, ap_copy);
+      va_end(ap_copy);
+      sceKernelDebugOutText(0, tag_v);
+      sceKernelDebugOutText(0, " ");
+      sceKernelDebugOutText(0, line);
+   }
 #endif
    if (fp)
    {

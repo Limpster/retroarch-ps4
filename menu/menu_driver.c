@@ -4646,6 +4646,11 @@ static bool menu_driver_init_internal(
          menu_st->driver_data               = (menu_handle_t*)
             menu_st->driver_ctx->init(&menu_st->userdata,
                   video_is_threaded);
+         if (!menu_st->driver_data)
+         {
+            RARCH_ERR("[Menu] %s init failed.\n", ident ? ident : "driver");
+            return false;
+         }
          menu_st->driver_data->userdata     = menu_st->userdata;
          menu_st->driver_data->driver_ctx   = menu_st->driver_ctx;
       }

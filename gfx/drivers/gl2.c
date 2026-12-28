@@ -3714,6 +3714,17 @@ static bool gl2_frame(void *data, const void *frame,
    }
 #endif
 
+#if defined(ORBIS) && defined(HAVE_OOSDK)
+   /* No fences on Piglet: hard sync waits for the GPU */
+   if (     hard_sync
+         && !input_driver_nonblock_state
+         && !(gl->flags & GL2_FLAG_MENU_TEXTURE_ENABLE))
+   {
+      glClear(GL_COLOR_BUFFER_BIT);
+      glFinish();
+   }
+#endif
+
    /* check if we are fast forwarding or in menu,
     * if we are ignore hard sync */
    if (     (gl->flags & GL2_FLAG_HAVE_SYNC)

@@ -958,6 +958,8 @@ const char *config_get_default_audio(void)
       case AUDIO_PSP:
 #if defined(VITA)
          return "vita";
+#elif defined(ORBIS) && defined(HAVE_OOSDK)
+         return "ps4";
 #elif defined(ORBIS)
          return "orbis";
 #else
