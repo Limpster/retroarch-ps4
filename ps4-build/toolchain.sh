@@ -32,5 +32,6 @@ cmake -G "Unix Makefiles" ../llvm/runtimes -DLLVM_ENABLE_RUNTIMES="libcxx;libcxx
 { make -j"$J" && make install; } >"$W/cxx.log" 2>&1 || { grep -m20 error "$W/cxx.log"; exit 1; }
 echo "== fixups"; cd "$T/include/orbis"; for f in *.h; do l=${f,,}; [ -e "$l" ] || ln -s "$f" "$l"; done
 [ -e "$T/include/sys/endian.h" ] || printf '#pragma once\n#include <endian.h>\n#define _LITTLE_ENDIAN 1234\n#define _BIG_ENDIAN 4321\n#define _BYTE_ORDER _LITTLE_ENDIAN\n' > "$T/include/sys/endian.h"
+sed -i 's/void (\*__sa_sigaction)(int/void (*sa_sigaction)(int/' "$T/include/signal.h"
 for m in libc libSceFios2 right; do make -C "$T/src/modules/$m"; done
 rm -rf "$W" "$T/.git"

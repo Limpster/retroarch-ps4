@@ -89,6 +89,7 @@
 #endif
 #endif
 #define MODULE_PATH "/data/self/system/common/lib/"
+#define BUNDLE_USER_PATH "/data/retroarch-komplett/"
 #define MODULE_PATH_EXT "/app0/sce_module/"
 
 #if defined(IS_SALAMANDER)
@@ -332,19 +333,24 @@ static void frontend_orbis_get_environment_settings(int *argc, char *argv[],
 
    strlcpy(eboot_path, EBOOT_PATH, sizeof(eboot_path));
    strlcpy(g_defaults.dirs[DEFAULT_DIR_PORT], eboot_path, sizeof(g_defaults.dirs[DEFAULT_DIR_PORT]));
-   strlcpy(user_path, USER_PATH, sizeof(user_path));
+   /* The all-in-one package carries its cores, core info and menu themes.
+    * It keeps settings and playlists apart from another installation, but
+    * shares saves, states and BIOS files with it. */
+   const bool bundled = path_is_directory(EBOOT_PATH "cores");
+   strlcpy(user_path, bundled ? BUNDLE_USER_PATH : USER_PATH, sizeof(user_path));
 
    RARCH_LOG("port dir: [%s]\n", g_defaults.dirs[DEFAULT_DIR_PORT]);
 
    /* bundle data */
-   /* The all-in-one package carries its cores in /app0/cores. */
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE],
-         path_is_directory(EBOOT_PATH "cores") ? EBOOT_PATH : CORE_PATH,
+         bundled ? EBOOT_PATH : CORE_PATH,
          CORE_DIR, sizeof(g_defaults.dirs[DEFAULT_DIR_CORE]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE_INFO], CORE_INFO_PATH,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE_INFO],
+         bundled ? EBOOT_PATH : CORE_INFO_PATH,
          "info", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE_INFO]));
    /* user data*/
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_ASSETS], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_ASSETS],
+         bundled ? EBOOT_PATH : user_path,
          "assets", sizeof(g_defaults.dirs[DEFAULT_DIR_ASSETS]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_DATABASE], user_path,
          "database/rdb", sizeof(g_defaults.dirs[DEFAULT_DIR_DATABASE]));
@@ -360,11 +366,11 @@ static void frontend_orbis_get_environment_settings(int *argc, char *argv[],
          "playlists", sizeof(g_defaults.dirs[DEFAULT_DIR_PLAYLIST]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_REMAP], user_path,
          "remaps", sizeof(g_defaults.dirs[DEFAULT_DIR_REMAP]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SRAM], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SRAM], USER_PATH,
          "savefiles", sizeof(g_defaults.dirs[DEFAULT_DIR_SRAM]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SAVESTATE], USER_PATH,
          "savestates", sizeof(g_defaults.dirs[DEFAULT_DIR_SAVESTATE]));
-   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SYSTEM], user_path,
+   fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SYSTEM], USER_PATH,
          "system", sizeof(g_defaults.dirs[DEFAULT_DIR_SYSTEM]));
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_SHADER], user_path,
 	       "shaders", sizeof(g_defaults.dirs[DEFAULT_DIR_SHADER]));

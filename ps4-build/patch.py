@@ -15,6 +15,12 @@ def cdrom(s):
 
 for f in glob.glob(root + '/**/cdrom/cdrom.c', recursive=True):
     edit(f, cdrom)
+if core == 'dosbox':  # disc images only, no host CD drive
+    edit(root + '/src/dos/dos_mscdex.cpp', lambda s: s.replace('#if defined (LINUX) || defined(OS2)\n\t\t\t// Always', '#if 0\n\t\t\t// Always'))
+if core == 'flycast':
+    edit(root + '/core/deps/glsm/glsm.c', lambda s: s.replace('#ifdef CORE\n', '#if defined(CORE) && !defined(HAVE_OPENGLES)\n'))
+    for f in ('hw/arm7/arm7_rec.c', 'hw/aica/dsp_x64.c', 'hw/sh4/dyna/driver.c'):  # code buffers inside .text, as on Linux
+        edit(root + '/core/' + f, lambda s: s.replace('defined(__linux__)', '(defined(__linux__) || defined(__FreeBSD__))'))
 if core == 'pcsx_rearmed':
     edit(root + '/frontend/main.c', lambda s: s.replace('__has_builtin(__builtin_cpu_init)', '0'))
 if core == 'desmume':

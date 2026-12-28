@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       cores: ${{ steps.list.outputs.cores }}
+      full: ${{ steps.list.outputs.full }}
     env:
       RA: /home/runner/w/ra
       ROOT: /home/runner/w/ps4
@@ -27,7 +28,7 @@ jobs:
           path: |
             /home/runner/w/ps4/toolchain
             /home/runner/w/ps4/pkgtool
-          key: toolchain-v1
+          key: toolchain-v2
       - if: steps.tc.outputs.cache-hit != 'true'
         run: $RA/ps4-build/toolchain.sh
       - run: $RA/ps4-build/build-app.sh
@@ -38,7 +39,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: {name: RetroArch-Menu-PKG, path: /home/runner/w/ps4/release/*.pkg}
       - id: list
-        run: echo "cores=$(cut -d'|' -f1 $RA/ps4-build/cores.txt | jq -Rnc '[inputs]')" >> "$GITHUB_OUTPUT"
+        env:
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          # "[only: a b]" in the commit message builds just those cores.
+          only=$(sed -n 's/.*\[only: \([^]]*\)\].*/\1/p' <<<"$MSG" | head -1)
+          cut -d'|' -f1 $RA/ps4-build/cores.txt | jq -Rnc --arg only "$only" '[inputs] | if $only == "" then . else map(select(. as $c | $only | split(" ") | index($c))) end' > c.json
+          echo "cores=$(cat c.json)" >> "$GITHUB_OUTPUT"; [ -z "$only" ] && echo full=1 >> "$GITHUB_OUTPUT" || true
   core:
     name: ${{ matrix.core }}
     needs: base
@@ -62,7 +69,7 @@ jobs:
   complete:
     name: Komplettpaket
     needs: [base, core]
-    if: ${{ !cancelled() && needs.base.result == 'success' }}
+    if: ${{ !cancelled() && needs.base.result == 'success' && needs.base.outputs.full }}
     runs-on: ubuntu-24.04
     env:
       RA: /home/runner/w/ra

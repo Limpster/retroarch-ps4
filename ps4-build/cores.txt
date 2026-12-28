@@ -1,4 +1,4 @@
-mgba|libretro/mgba|0756cfb071bf1031b60777cfa02efa360a015c32|.|cmake|-DBUILD_LIBRETRO=ON -DLIBRETRO_STATIC=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=OFF -DUSE_DEBUGGERS=OFF -DENABLE_SCRIPTING=OFF|
+mgba|libretro/mgba|0756cfb071bf1031b60777cfa02efa360a015c32|.|cmake:mgba_libretro|-DBUILD_LIBRETRO=ON -DLIBRETRO_STATIC=ON -DSKIP_LIBRARY=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=OFF -DUSE_DEBUGGERS=OFF -DENABLE_SCRIPTING=OFF|
 gambatte|libretro/gambatte-libretro|5ab5012179b54dd2f8c142f324d3e714c98cecac|.|Makefile.libretro|HAVE_NETWORK=0|
 snes9x|libretro/snes9x|af870e0e46e02c64818d02db221040cc06d4aafc|libretro|Makefile||
 fceumm|libretro/libretro-fceumm|61d40c753596cea0895701c3a8d27c50714b21b3|.|Makefile.libretro||
@@ -66,5 +66,10 @@ vice_xscpu64|libretro/vice-libretro|cd72607de795d70fee50b77b8ada053c7847ef55|.|M
 vice_xvic|libretro/vice-libretro|cd72607de795d70fee50b77b8ada053c7847ef55|.|Makefile|EMUTYPE=xvic|
 dosbox_svn|libretro/dosbox-svn|cde336e86fb71a036a560912f6fa19aa6aa3ac41|libretro|Makefile.libretro|WITH_DYNAREC= WITH_FAKE_SDL=1 WITH_IPX=0|-DWITH_FAKE_SDL
 mame2010|libretro/mame2010-libretro|16a9093cf0fded4895c035e7fb01e88f38eaf08d|.|Makefile|VRENDER=soft|-Dpath_default_slash()="/"
-mame2015|libretro/mame2015-libretro|7adbf440d5f554097f58f8c6ebb673adc4320a31|.|Makefile||-include pthread.h
+mame2015|libretro/mame2015-libretro|7adbf440d5f554097f58f8c6ebb673adc4320a31|.|Makefile||-include pthread.h|pick
 scummvm|libretro/scummvm|9ca99835452ed8a1c2ef22d6e30a4795e5417877|backends/platform/libretro|Makefile||
+dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretro|Makefile||-include fcntl.h -include endian.h
+flycast|libretro/flycast|4bc5ea6c68eac5b9743298cb2c1e3abb7920c71f|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_OIT=0|
+hatari|libretro/hatari|97182f74909036b99ac898f9fc6b6f420a6a7941|.|cmake:retro-hatari|-DENABLE_LIBRETRO=ON -DLIBRETRO_STATIC=ON -DENABLE_HATARI=OFF -DENABLE_TOOLS=OFF|-U__FreeBSD__ -D__linux__=1
+squirreljme|SquirrelJME/SquirrelJME|f297124c2bd48d59aeaf79802dc713c927561752|nanocoat|cmake:squirreljme_libretro|-DLIBRETRO_REALLY_STATIC=ON|-U__FreeBSD__ -D__linux__=1
+ppsspp|hrydgard/ppsspp|5116eb3416142fde2efa8252701d5e893cb9bbe8|libretro|Makefile|platform=unix-gles TARGET_ARCH=x86_64|-U__FreeBSD__ -D__linux__=1
