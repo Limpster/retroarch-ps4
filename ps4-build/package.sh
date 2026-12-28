@@ -23,8 +23,8 @@ cp "$HERE/icon0.png" sce_sys/icon0.png; if [ "$1" = full ]; then # cores, their 
   git -C "$A" checkout -q FETCH_HEAD -- assets; cp -r "$A/assets" ppsspp; [ -f ppsspp/compat.ini ]
 fi
 S=sce_sys/param.sfo; $P sfo_new $S; s(){ $P sfo_setentry $S "$1" --type "$2" --maxsize "$3" --value "$4"; }
-s APP_TYPE Integer 4 1; s APP_VER Utf8 8 01.02; s ATTRIBUTE Integer 4 0; s CATEGORY Utf8 4 gde; s FORMAT Utf8 4 obs; s CONTENT_ID Utf8 48 "$CID"
-s DOWNLOAD_DATA_SIZE Integer 4 0; s SYSTEM_VER Integer 4 0; s TITLE Utf8 128 "$TITLE"; s TITLE_ID Utf8 12 $ID; s VERSION Utf8 8 01.02
+s APP_TYPE Integer 4 1; s APP_VER Utf8 8 01.03; s ATTRIBUTE Integer 4 0; s CATEGORY Utf8 4 gde; s FORMAT Utf8 4 obs; s CONTENT_ID Utf8 48 "$CID"
+s DOWNLOAD_DATA_SIZE Integer 4 0; s SYSTEM_VER Integer 4 0; s TITLE Utf8 128 "$TITLE"; s TITLE_ID Utf8 12 $ID; s VERSION Utf8 8 01.03
 python3 "$HERE/mkgp4.py" "$CID" > ../pkg.gp4 && mv ../pkg.gp4 pkg.gp4
 $P pkg_build pkg.gp4 .; $P pkg_validate "$CID.pkg" | tee v.txt | tail -15; ! grep -q '^\[FAIL\]\|^\[BAD\]' v.txt
 mkdir -p "$ROOT/release"; mv "$CID.pkg" "$ROOT/release/"
