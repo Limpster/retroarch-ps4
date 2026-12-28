@@ -19,6 +19,16 @@ if core == 'dosbox':  # disc images only, no host CD drive
     edit(root + '/src/dos/dos_mscdex.cpp', lambda s: s.replace('#if defined (LINUX) || defined(OS2)\n\t\t\t// Always', '#if 0\n\t\t\t// Always'))
 if core == 'ppsspp':
     edit(root + '/libretro/Makefile.common', lambda s: s.replace('COREFLAGS += -DVK_USE_PLATFORM_XLIB_KHR', ''))
+    def assets(s):  # without system/PPSSPP, use the data files bundled in the package
+        n = s.replace('   retro_base_dir /= "PPSSPP";\n', '''   retro_base_dir /= "PPSSPP";
+   Path retro_asset_dir = retro_base_dir;
+   if (!File::Exists(retro_base_dir / "compat.ini") && File::Exists(Path("/app0/ppsspp/compat.ini")))
+      retro_asset_dir = Path("/app0/ppsspp");
+''').replace('File::Exists(Path(retro_base_dir / "compat.ini"))', 'File::Exists(Path(retro_asset_dir / "compat.ini"))')
+        n = n.replace('new DirectoryReader(retro_base_dir)', 'new DirectoryReader(retro_asset_dir)')
+        assert n.count('retro_asset_dir') == 4, 'ppsspp asset patch no longer applies'
+        return n
+    edit(root + '/libretro/libretro.cpp', assets)
 if core == 'flycast':
     edit(root + '/core/deps/glsm/glsm.c', lambda s: s.replace('#ifdef CORE\n', '#if defined(CORE) && !defined(HAVE_OPENGLES)\n'))
     for f in ('hw/arm7/arm7_rec.c', 'hw/aica/dsp_x64.c', 'hw/sh4/dyna/driver.c'):  # code buffers inside .text, as on Linux

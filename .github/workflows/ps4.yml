@@ -69,7 +69,7 @@ jobs:
   complete:
     name: Komplettpaket
     needs: [base, core]
-    if: ${{ !cancelled() && needs.base.result == 'success' && needs.base.outputs.full }}
+    if: ${{ !cancelled() && needs.base.result == 'success' }}
     runs-on: ubuntu-24.04
     env:
       RA: /home/runner/w/ra
@@ -83,7 +83,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {pattern: core-*, merge-multiple: true, path: /home/runner/w/ps4/out/cores}
       - run: ls -la $ROOT/out/cores; echo "$(ls $ROOT/out/cores | wc -l) Cores im Paket" >> "$GITHUB_STEP_SUMMARY"; $RA/ps4-build/package.sh full
-      - uses: actions/upload-artifact@v4
+      # A run with "[only: ...]" just proves that packaging works.
+      - if: needs.base.outputs.full
+        uses: actions/upload-artifact@v4
         with: {name: RetroArch-Komplett-PKG, path: /home/runner/w/ps4/release/*.pkg}
-      - uses: actions/upload-artifact@v4
+      - if: needs.base.outputs.full
+        uses: actions/upload-artifact@v4
         with: {name: Alle-Cores, path: /home/runner/w/ps4/out/cores/*.self}
