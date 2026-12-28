@@ -8,6 +8,7 @@ permissions:
 jobs:
   base:
     name: Toolchain + RetroArch
+    timeout-minutes: 90
     runs-on: ubuntu-24.04
     outputs:
       cores: ${{ steps.list.outputs.cores }}
@@ -68,6 +69,7 @@ jobs:
         with: {name: "core-${{ matrix.core }}", path: /home/runner/w/ps4/out/cores/*.self, retention-days: 3}
   complete:
     name: Core-Paket
+    timeout-minutes: 90
     needs: [base, core]
     if: ${{ !cancelled() && needs.base.result == 'success' }}
     runs-on: ubuntu-24.04
