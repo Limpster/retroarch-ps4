@@ -22,12 +22,13 @@ echo "== libc++"; cd "$W"; mkdir -p llvm; cd llvm; git init -q; git sparse-check
 git remote add origin https://github.com/OpenOrbis/llvm-project; git config remote.origin.promisor true; git config remote.origin.partialclonefilter blob:none
 git fetch -q --depth 1 --filter=blob:none origin 2af848556a960e4eb58ca87499ce5af0d399fac8; git checkout -q FETCH_HEAD
 sed -i 's/#ifdef __linux__/#if defined(__linux__) \&\& !defined(_LIBUNWIND_IS_BAREMETAL)/' libcxx/src/atomic.cpp
+sed -i 's/#if __has_include(<sys\/sendfile.h>)/#if 0/' libcxx/src/filesystem/operations.cpp
 F="--target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -isysroot $T -isystem $T/include -D_LIBUNWIND_IS_BAREMETAL=1 -D_GNU_SOURCE"
 mkdir -p ../bcxx; cd ../bcxx
 cmake -G "Unix Makefiles" ../llvm/runtimes -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind" -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=FreeBSD \
  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_AR="$(which llvm-ar)" -DCMAKE_RANLIB="$(which llvm-ranlib)" \
  -DCMAKE_C_FLAGS="$F" -DCMAKE_CXX_FLAGS="$F" -DCMAKE_ASM_FLAGS="$F" -DLIBCXX_HAS_MUSL_LIBC=ON -DLIBCXX_ENABLE_SHARED=OFF -DLIBCXXABI_ENABLE_SHARED=OFF \
- -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBCXX_ENABLE_FILESYSTEM=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBUNWIND_INCLUDE_TESTS=OFF \
+ -DLIBUNWIND_ENABLE_SHARED=OFF -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBUNWIND_INCLUDE_TESTS=OFF \
  -DLIBCXX_INCLUDE_BENCHMARKS=OFF -DLIBCXX_CXX_ABI=libcxxabi -DLIBCXXABI_USE_LLVM_UNWINDER=ON -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON -DCMAKE_INSTALL_PREFIX="$T" >"$W/cxx.log" 2>&1 || { tail -40 "$W/cxx.log"; exit 1; }
 { make -j"$J" && make install; } >"$W/cxx.log" 2>&1 || { grep -m20 error "$W/cxx.log"; exit 1; }
 echo "== fixups"; cd "$T/include/orbis"; for f in *.h; do l=${f,,}; [ -e "$l" ] || ln -s "$f" "$l"; done

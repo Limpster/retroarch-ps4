@@ -28,7 +28,7 @@ jobs:
           path: |
             /home/runner/w/ps4/toolchain
             /home/runner/w/ps4/pkgtool
-          key: toolchain-v2
+          key: toolchain-v3
       - if: steps.tc.outputs.cache-hit != 'true'
         run: $RA/ps4-build/toolchain.sh
       - run: $RA/ps4-build/build-app.sh
