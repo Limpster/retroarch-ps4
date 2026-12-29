@@ -22,11 +22,18 @@ if [ "$mode" = pick ]; then # link only what the core refers to, as its own make
 ld.bfd -m elf_x86_64 -r -d --force-group-allocation -z noexecstack $in -o "$n.o" 2>"$L.ld" || { grep -v warning "$L.ld" | head -20; fail "partial link"; }
 # Hide everything but the libretro API so a core cannot clash with RetroArch.
 llvm-objcopy --keep-global-symbols="$HERE/keep.txt" "$n.o"; rm -f "$n.a"; llvm-ar rcs "$n.a" "$n.o"; rm -f "$n.o"
-rm -f "$RA"/retroarch_ps4.*elf "$RA/eboot.bin"
+# The menu (build-app.sh) compiles these two differently: with its own, a core would only be the menu.
+rm -f "$RA"/retroarch_ps4.*elf "$RA/eboot.bin" "$RA/cores/dynamic_dummy.o" "$RA/frontend/drivers/platform_orbis.o"
 make_ra CORE="$ROOT/$n.a" >"$L.link" 2>&1 || { grep -E 'error|Failed' "$L.link" | sort -u | head -30; fail "link"; }
 [ -f "$RA/eboot.bin" ] || { tail -20 "$L.link"; fail "no eboot"; }
 # Constructors that would not run, more than one writable segment, or types that platform_orbis_abi.c does not know.
 llvm-readelf -SW "$RA/retroarch_ps4.elf" | grep -E '\] \.(init_array|tdata|tbss)\.' && fail "section left out by the linker script"
 [ "$(llvm-readelf -lW "$RA/retroarch_ps4.oelf" 2>/dev/null | grep -cE '^ *LOAD .* RW  ')" = 1 ] || fail "segments"
+# The kernel does not start a program with a segment that starts inside a page or is both writable and executable.
+llvm-readelf -lW "$RA/retroarch_ps4.oelf" 2>/dev/null | awk '$1=="LOAD"{f=$7; for(i=8;i<NF;i++)f=f $i; if(f~/W/&&f~/E/||$3!~/[048c]000$/)exit 1}' || fail "segment the kernel refuses"
+# create-fself leaves out the gap before .bss, so that its end is missing: link_orbis.x must not leave one.
+end=$(llvm-readelf -SW "$RA/retroarch_ps4.elf" | sed 's/^ *\[ *[0-9]*\] *//' | awk '$1==".bss"{print "0x"$3, "0x"$5}')
+load=$(llvm-readelf -lW "$RA/retroarch_ps4.oelf" 2>/dev/null | awk '$1=="LOAD"{a=$3; m=$6} END{print a, m}')
+set -- $end $load; [ $(($1 + $2)) -le $(($3 + $4)) ] || fail ".bss longer than its segment"
 llvm-nm -u "$RA/retroarch_ps4.elf" | grep -E ' (pthread_(spin_init|barrierattr_init|mutexattr_(set|get)(prioceiling|robust|kind_np))|_?sigaction_np)$' && fail "kernel type not handled"
 mkdir -p "$ROOT/out/cores"; mv "$RA/eboot.bin" "$ROOT/out/cores/${n}_libretro_ps4.self"; ls -la "$ROOT/out/cores"

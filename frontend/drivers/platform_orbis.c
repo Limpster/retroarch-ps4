@@ -415,6 +415,8 @@ static void frontend_orbis_get_environment_settings(int *argc, char *argv[],
       {
          const char *arg = argv[i];
          RARCH_LOG("argv[%u]: %s\n", i, arg ? arg : "(null)");
+         if (arg && string_ends_with(arg, "_libretro_ps4.self"))
+            path_set(RARCH_PATH_CORE, arg);
          if (!content_arg && !string_is_empty(arg)
                && !string_is_equal(arg, eboot_path)
                && !string_ends_with(arg, ".self")
@@ -482,8 +484,7 @@ static void frontend_orbis_init(void *data)
 static void frontend_orbis_exec(const char *path, bool should_load_game)
 {
    int ret;
-   char argp[512] = {0};
-   int   args = 0;
+   int args = 0;
 
 #if !defined(HAVE_LIBORBIS)
    SceKernelStat sb;
@@ -492,26 +493,28 @@ static void frontend_orbis_exec(const char *path, bool should_load_game)
       sceKernelChmod(path, S_IRWXU);
 #endif
 
+   /* The core learns its own path from the last argument: it needs that for
+    * the history and the core information */
+   {
 #ifndef IS_SALAMANDER
-   if (should_load_game && !path_is_empty(RARCH_PATH_CONTENT))
-   {
       char game_path[PATH_MAX_LENGTH];
-      strlcpy(game_path, path_get(RARCH_PATH_CONTENT), sizeof(game_path));
-      const char * const argp[] = {
-         eboot_path,
-         game_path,
-         NULL
-      };
-      args = 2;
-      RARCH_LOG("Attempt to load executable: %d [%s].\n", args, argp);
-      ret = sceSystemServiceLoadExec(path, (char *const *)argp);
-   }
-   else
 #endif
-   {
-      ret =  sceSystemServiceLoadExec(path, NULL);
+      const char *argp[4] = { NULL, NULL, NULL, NULL };
+
+      argp[args++] = eboot_path;
+#ifndef IS_SALAMANDER
+      if (should_load_game && !path_is_empty(RARCH_PATH_CONTENT))
+      {
+         strlcpy(game_path, path_get(RARCH_PATH_CONTENT), sizeof(game_path));
+         argp[args++] = game_path;
+      }
+#endif
+      argp[args++] = path;
+      RARCH_LOG("Attempt to load executable: %d [%s].\n", args, path);
+      ret = sceSystemServiceLoadExec(path, (char *const *)argp);
+      if (ret)
+         RARCH_ERR("Cannot load executable: 0x%08X.\n", ret);
    }
-   //RARCH_LOG("Attempt to load executable: [%d].\n", ret);
 }
 
 #ifndef IS_SALAMANDER

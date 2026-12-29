@@ -1,7 +1,7 @@
 #!/bin/bash
 # package.sh <app|cores>: build a PKG. "app" is RetroArch with its themes, core
 # info, databases, shaders and overlays; "cores" installs the cores, see installer.c.
-set -eo pipefail; . "$(dirname "$0")/env.sh"; T=$OO_PS4_TOOLCHAIN; P="dotnet $ROOT/pkgtool/PkgTool.Core.dll"; VER=01.04
+set -eo pipefail; . "$(dirname "$0")/env.sh"; T=$OO_PS4_TOOLCHAIN; P="dotnet $ROOT/pkgtool/PkgTool.Core.dll"; VER=01.05
 case "$1" in
   app) ID=RAFX00003; TITLE="RetroArch 1.22.2"; LABEL=RETROARCH0001222; BIN=eboot.bin; IMG=app;;
   cores) ID=RAFX00004; TITLE="RetroArch Cores"; LABEL=RETROARCH00CORES; BIN=installer.bin; IMG=cores;;

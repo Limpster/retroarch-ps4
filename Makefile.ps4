@@ -37,7 +37,8 @@ OBJ += memory/ps4/user_mem.o \
 			gfx/drivers_context/orbis_ctx.o \
 			frontend/drivers/platform_orbis.o \
 			frontend/drivers/platform_orbis_crt.o \
-			frontend/drivers/platform_orbis_abi.o
+			frontend/drivers/platform_orbis_abi.o \
+			frontend/drivers/platform_orbis_mem.o
 
 ifeq ($(HAVE_GLES3),1)
   DEFINES += -DHAVE_OPENGLES3
@@ -189,8 +190,10 @@ CRT1     := crt1_orbis.o
 # The toolchain's script leaves out constructors with a priority, which then never
 # run (libc++'s setup of std::cout), and spreads .data.*, .tdata.* and .tbss.*.
 LINK_X   := link_orbis.x
-# See frontend/drivers/platform_orbis_abi.c
-WRAPPED  := pthread_once sigaction pthread_mutex_init pthread_cond_init \
+# See frontend/drivers/platform_orbis_abi.c and platform_orbis_mem.c
+WRAPPED  := mmap munmap mprotect shm_open shm_unlink ftruncate close sysconf access chdir getcwd \
+            $(addprefix sem_,init destroy post wait timedwait trywait getvalue) \
+            pthread_once sigaction pthread_mutex_init pthread_cond_init \
             $(addprefix pthread_mutexattr_,init destroy settype gettype setpshared getpshared setprotocol getprotocol) \
             $(addprefix pthread_condattr_,init destroy setclock getclock setpshared getpshared)
 LDFLAGS  := -m elf_x86_64 -pie --script $(LINK_X) --eh-frame-hdr $(LIBDIRS) $(LIBS) $(CRT1) $(addprefix --wrap=,$(WRAPPED))
@@ -226,8 +229,9 @@ $(CRT1): $(OO_PS4_TOOLCHAIN)/lib/crt1.o
 
 $(LINK_X): $(OO_PS4_TOOLCHAIN)/link.x
 	sed -e 's/\*(\.init_array);/KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))); KEEP(*(.init_array));/' \
-	    -e 's/\*(\.\(data\|tdata\|tbss\))/*(.\1 .\1.*)/' $< > $@
-	[ $$(grep -cE 'SORT_BY_INIT_PRIORITY|\*\(\.(data|tdata|tbss) \.' $@) = 4 ] || { rm -f $@; exit 1; }
+	    -e 's/\*(\.\(data\|tdata\|tbss\))/*(.\1 .\1.*)/' \
+	    -e 's/\*(\.data \.data\.\*)/& . = ALIGN(0x4000);/' $< > $@
+	[ $$(grep -cE 'SORT_BY_INIT_PRIORITY|\*\(\.(data|tdata|tbss) \.' $@) = 4 ] && grep -q 'data\.\*) \. = ALIGN' $@ || { rm -f $@; exit 1; }
 
 $(TARGET).elf: $(OBJ) $(CRT1) $(LINK_X)
 	$(LD) $(OBJ) -o $(TARGET).elf $(LDFLAGS)

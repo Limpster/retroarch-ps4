@@ -21,8 +21,13 @@ if core == 'ppsspp':
     edit(root + '/libretro/Makefile.common', lambda s: s.replace('COREFLAGS += -DVK_USE_PLATFORM_XLIB_KHR', ''))
 if core == 'flycast':
     edit(root + '/core/deps/glsm/glsm.c', lambda s: s.replace('#ifdef CORE\n', '#if defined(CORE) && !defined(HAVE_OPENGLES)\n'))
-    for f in ('hw/arm7/arm7_rec.c', 'hw/aica/dsp_x64.c', 'hw/sh4/dyna/driver.c'):  # code buffers inside .text, as on Linux
-        edit(root + '/core/' + f, lambda s: s.replace('defined(__linux__)', '(defined(__linux__) || defined(__FreeBSD__))'))
+    # Code buffers outside .text, as on Android: there, the program would have a segment that is both
+    # writable and executable, and the kernel does not start it.
+    edit(root + '/core/hw/sh4/dyna/driver.c', lambda s: s.replace('#elif defined(__ANDROID__) && FEAT_SHREC', '#elif 1 && FEAT_SHREC'))
+    edit(root + '/core/hw/arm7/arm7_rec.c', lambda s: s.replace('#elif defined(__ANDROID__)\n', '#elif 1\n'))
+    edit(root + '/core/hw/aica/dsp_x64.c', lambda s: s.replace('defined(__HAIKU__) || defined(__ANDROID__)', '1'))
+    # Memory is protected in pages of 16 KB here.
+    edit(root + '/core/types.h', lambda s: s.replace('#define PAGE_SIZE 4096', '#define PAGE_SIZE 16384').replace('#if defined(__APPLE__) && defined(__aarch64__)\n#undef PAGE_SIZE', '#if 1\n#undef PAGE_SIZE'))
     # Memory faults: the context has Linux's layout here, see frontend/drivers/platform_orbis_abi.c.
     edit(root + '/core/libretro/common.c', lambda s: s.replace('#ifdef __linux__\n   bicopy(reictx->pc, MCTX(.gregs[REG_RIP])', '#if 1\n   bicopy(reictx->pc, MCTX(.gregs[REG_RIP])'))
 if core == 'pcsx_rearmed':

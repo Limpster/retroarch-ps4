@@ -24,7 +24,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <ucontext.h>
 
 int sceKernelUsleep(unsigned int usec);
@@ -204,6 +206,186 @@ int __wrap_pthread_once(int *once, void (*init)(void))
    return 0;
 }
 
+/* Semaphores
+ *
+ * The toolchain's C library hands them to the kernel's ksem_*() calls, with
+ * the object's address where the kernel expects its number: none of them
+ * worked, waiting returned at once. */
+
+struct orbis_sem
+{
+   pthread_mutex_t *lock; /* and the condition variable behind it */
+   int count;
+};
+
+struct orbis_sem_lock
+{
+   pthread_mutex_t mutex;
+   pthread_cond_t cond;
+};
+
+#define SEM_LOCK(sem) ((struct orbis_sem_lock*)(sem)->lock)
+
+int __wrap_sem_init(struct orbis_sem *sem, int shared, unsigned value)
+{
+   struct orbis_sem_lock *lock;
+
+   if (shared)
+   {
+      errno = ENOSYS;
+      return -1;
+   }
+   if (!(lock = (struct orbis_sem_lock*)calloc(1, sizeof(*lock))))
+   {
+      errno = ENOMEM;
+      return -1;
+   }
+   pthread_mutex_init(&lock->mutex, NULL);
+   pthread_cond_init(&lock->cond, NULL);
+   sem->lock  = &lock->mutex;
+   sem->count = (int)value;
+   return 0;
+}
+
+int __wrap_sem_destroy(struct orbis_sem *sem)
+{
+   struct orbis_sem_lock *lock = SEM_LOCK(sem);
+
+   if (!lock)
+   {
+      errno = EINVAL;
+      return -1;
+   }
+   /* A thread in sem_post() may have to leave it first */
+   pthread_mutex_lock(&lock->mutex);
+   pthread_mutex_unlock(&lock->mutex);
+   pthread_cond_destroy(&lock->cond);
+   pthread_mutex_destroy(&lock->mutex);
+   free(lock);
+   sem->lock = NULL;
+   return 0;
+}
+
+int __wrap_sem_post(struct orbis_sem *sem)
+{
+   struct orbis_sem_lock *lock = SEM_LOCK(sem);
+
+   if (!lock)
+   {
+      errno = EINVAL;
+      return -1;
+   }
+   pthread_mutex_lock(&lock->mutex);
+   sem->count++;
+   pthread_cond_signal(&lock->cond);
+   pthread_mutex_unlock(&lock->mutex);
+   return 0;
+}
+
+int __wrap_sem_timedwait(struct orbis_sem *sem, const struct timespec *until)
+{
+   int ret                     = 0;
+   struct orbis_sem_lock *lock = SEM_LOCK(sem);
+
+   if (!lock)
+   {
+      errno = EINVAL;
+      return -1;
+   }
+   pthread_mutex_lock(&lock->mutex);
+   while (sem->count <= 0 && !ret)
+      ret = until
+         ? pthread_cond_timedwait(&lock->cond, &lock->mutex, until)
+         : pthread_cond_wait(&lock->cond, &lock->mutex);
+   if (sem->count > 0)
+   {
+      sem->count--;
+      ret = 0;
+   }
+   pthread_mutex_unlock(&lock->mutex);
+   if (!ret)
+      return 0;
+   errno = ret;
+   return -1;
+}
+
+int __wrap_sem_wait(struct orbis_sem *sem)
+{
+   return __wrap_sem_timedwait(sem, NULL);
+}
+
+int __wrap_sem_trywait(struct orbis_sem *sem)
+{
+   int ret                     = -1;
+   struct orbis_sem_lock *lock = SEM_LOCK(sem);
+
+   if (!lock)
+   {
+      errno = EINVAL;
+      return -1;
+   }
+   pthread_mutex_lock(&lock->mutex);
+   if (sem->count > 0)
+   {
+      sem->count--;
+      ret = 0;
+   }
+   pthread_mutex_unlock(&lock->mutex);
+   if (ret)
+      errno = EAGAIN;
+   return ret;
+}
+
+int __wrap_sem_getvalue(struct orbis_sem *sem, int *value)
+{
+   *value = sem->count;
+   return 0;
+}
+
+/* Files: the kernel's answer to access() is not to be relied on, what
+ * matters is whether the file is there */
+
+int __wrap_access(const char *path, int mode)
+{
+   struct stat st;
+   return stat(path, &st) ? -1 : 0;
+}
+
+/* Working directory
+ *
+ * The toolchain's getcwd() always fails. */
+
+int __real_chdir(const char *path);
+static char orbis_cwd[1024] = "/";
+
+int __wrap_chdir(const char *path)
+{
+   int ret = __real_chdir(path);
+   if (!ret && path[0] == '/' && strlen(path) < sizeof(orbis_cwd))
+      strcpy(orbis_cwd, path);
+   return ret;
+}
+
+char *__wrap_getcwd(char *buf, size_t size)
+{
+   size_t len = strlen(orbis_cwd) + 1;
+
+   if (!buf)
+   {
+      if (size < len)
+         size = len;
+      if (!(buf = (char*)malloc(size)))
+         return NULL;
+   }
+   else if (size < len)
+   {
+      errno = size ? ERANGE : EINVAL;
+      return NULL;
+   }
+   memcpy(buf, orbis_cwd, len);
+   return buf;
+}
+
 /* Signals
  *
  * Recompilers write-protect memory and handle the fault. The headers'
@@ -280,6 +462,10 @@ static void orbis_signal_handler(int sig, siginfo_t *info, void *context)
    }
 
    si.si_signo = from == KERNEL_SIGBUS ? SIGBUS : from;
+   /* The address of the memory, not of the instruction, as FreeBSD has it
+    * in both places and the emulator shadPS4 only in the context */
+   if (from == SIGSEGV && regs[17])
+      si.si_addr = (void*)regs[17];
 
    memset(&uc, 0, sizeof(uc));
    for (i = 0; i < sizeof(orbis_registers) / sizeof(orbis_registers[0]); i++)

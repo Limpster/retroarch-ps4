@@ -33,6 +33,8 @@ typedef int (*map_named_system_flexible_memory_t)(void **addr, size_t len,
    ((map_named_system_flexible_memory_t)sceKernelMapNamedSystemFlexibleMemory)
 #endif
 
+#define HEAP_STEP 0x8000000UL /* 128 MiB */
+
 static OrbisMspace s_mspace = 0;
 static OrbisMallocManagedSize s_mmsize;
 static void *s_mem_start = 0;
@@ -71,14 +73,22 @@ int malloc_init(void)
   s_mem_size = user_mem_size_setting();
 #endif
 
-  res = sceKernelReserveVirtualRange(&s_mem_start, s_mem_size, 0, MEM_ALIGN);
-  if (res < 0)
-    return 1;
-
-  res = sceKernelMapNamedSystemFlexibleMemory(&s_mem_start, s_mem_size, SCE_KERNEL_PROT_CPU_RW, SCE_KERNEL_MAP_FIXED, "User Mem");
-  if (res < 0)
-    return 1;
-
+  /* What the kernel gives depends on the console and on what else runs:
+   * take less rather than nothing, down to 128 MiB */
+  for (;;)
+  {
+    s_mem_start = 0;
+    res = sceKernelReserveVirtualRange(&s_mem_start, s_mem_size, 0, MEM_ALIGN);
+    if (res < 0)
+      return 1;
+    res = sceKernelMapNamedSystemFlexibleMemory(&s_mem_start, s_mem_size, SCE_KERNEL_PROT_CPU_RW, SCE_KERNEL_MAP_FIXED, "User Mem");
+    if (res >= 0)
+      break;
+    sceKernelMunmap(s_mem_start, s_mem_size);
+    if (s_mem_size <= HEAP_STEP)
+      return 1;
+    s_mem_size = (s_mem_size - 1) / HEAP_STEP * HEAP_STEP;
+  }
 
   s_mspace = sceLibcMspaceCreate("User Mspace", s_mem_start, s_mem_size, 0);
   if (!s_mspace)
