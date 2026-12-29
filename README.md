@@ -1,17 +1,19 @@
-# RetroArch for PS4 — audio fix, keyboard & CJK fonts
+# RetroArch 1.22.2 for PS4
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](COPYING)
 ![Platform: PS4](https://img.shields.io/badge/platform-PS4-003791.svg)
 ![Toolchain: OpenOrbis](https://img.shields.io/badge/toolchain-OpenOrbis-5c5c5c.svg)
+![RetroArch: 1.22.2](https://img.shields.io/badge/RetroArch-1.22.2-black.svg)
 
 [English](#english) · [中文](#中文)
 
-A fork of [osirizx/retroarch](https://github.com/osirizx/retroarch) (the PS4
-port of [libretro/RetroArch](https://github.com/libretro/RetroArch) 1.8.8),
-rebuilt with the [OpenOrbis](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
-toolchain and three additions, developed and tested on a PS4 Pro (firmware
-12.02, GoldHEN). The original port's upstream README is kept as
-[`README.upstream.md`](README.upstream.md).
+RetroArch 1.22.2 for a PS4 that runs homebrew, with 75 cores, as two separate
+packages. A fork of [sealedace/retroarch-ps4](https://github.com/sealedace/retroarch-ps4),
+which is based on the PS4 port of RetroArch 1.8.8 by
+[osirizx](https://github.com/osirizx/retroarch).
+
+> **Status: the 1.22.2 packages build and pass the package check, but have not
+> been tested on a real PS4 yet.**
 
 This is GPLv3 software, like the code it builds on. See [`COPYING`](COPYING).
 
@@ -19,108 +21,161 @@ This is GPLv3 software, like the code it builds on. See [`COPYING`](COPYING).
 
 ## English
 
-### What's changed
+### Packages
 
-- **New audio driver** (`audio/drivers/ps4_audio.c`, registered as `ps4`).
-  The stock port paced audio through a blocking driver that ran near buffer
-  underrun, so a game like KOF '98 crackled and lagged. The new driver uses a
-  ring buffer sized from `audio_latency`, a dedicated worker thread, and
-  dynamic-rate control, and runs with no underruns on the test content.
-- **USB keyboard support** (`input/drivers/ps4_input.c`, build with
-  `HAVE_KEYBOARD=1`). The retail `libSceKeyboard` exports only `sceKeyboard*`,
-  so the functions are resolved at run time; the handle is opened once per
-  process, held keys are tracked as a set so simultaneous presses (fighting-game
-  motions) work, and keyboard binds are honoured in `ps4_input_state`.
-- **CJK font fallback** (`gfx/drivers_font_renderer/stb_unicode.c`). The menu
-  fonts cover only Latin; glyphs they lack are drawn from the system's
-  `chinese-fallback-font.ttf`, so Chinese (and other CJK) playlist/game names
-  render instead of showing as boxes.
+| Package | Title ID | Contents |
+| --- | --- | --- |
+| RetroArch 1.22.2 | `RAFX00003` | Menu, all icon and colour themes, core info, game databases, GLSL shaders, overlays |
+| RetroArch Cores | `RAFX00004` | 75 cores, PPSSPP data files, and an installer that copies them to the hard disk |
 
-Plus the OpenOrbis v0.5.x bring-up work the above depends on: a replacement
-process entry point (`frontend/drivers/platform_orbis_crt.c`), a
-`CLOCK_MONOTONIC` fixup for the FreeBSD kernel (`defines/oosdk_fixups.h`),
-Piglet/`eglSwapInterval` handling, and `Makefile.ps4`.
+A PS4 title cannot open another title's package. That is why the cores package
+is an app that you start once: it copies the cores to the place where RetroArch
+looks for them.
+
+### Requirements
+
+- A PS4 that can install and run homebrew packages (for example with GoldHEN).
+- `libScePigletv2VSH.sprx` and `libSceShaccVSH.sprx` in
+  `/data/self/system/common/lib/`. They are Sony files and not part of this
+  project. RetroArch exits right away without them.
+- About 1.6 GB for each package, plus another 1.6 GB for the copied cores. The
+  cores package can be deleted after the copy.
+
+### Installation
+
+1. Download `RetroArch-PKG` and `RetroArch-Cores-PKG` from the
+   [first complete build](https://github.com/Limpster/retroarch-ps4/actions/runs/52412543051) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2). GitHub asks you to sign in
+   and deletes build files after 90 days. Unpack the ZIP files.
+2. Install both packages.
+3. Start **RetroArch Cores** once and wait for the message that 75 cores are
+   installed (it is shown in German: "fertig, 75 Cores installiert").
+4. Start **RetroArch 1.22.2**. You can delete the cores package now.
+
+### Files on the PS4
+
+| Path | Contents |
+| --- | --- |
+| `/data/self/retroarch-1.22/cores/` | Cores |
+| `/data/retroarch-1.22/` | Settings, playlists, thumbnails |
+| `/data/retroarch/savefiles/`, `savestates/` | Saves and save states |
+| `/data/retroarch/system/` | BIOS and system files |
+
+Saves and system files are shared with an older 1.8.8 installation, whose own
+cores and settings stay as they are. Games and BIOS files are not included.
+Some cores need a file in `system/`, for example Hatari (`tos.img`).
+
+### Cores
+
+| System | Cores |
+| --- | --- |
+| Game Boy, Color, Advance | mGBA, Gambatte, SameBoy, Gearboy, VBA-M, VBA Next, Beetle GBA |
+| NES | FCEUmm, Nestopia, QuickNES, Mesen |
+| SNES | Snes9x, Snes9x 2002, 2005 and 2010, Mesen-S, Beetle bsnes |
+| Nintendo 64, DS | Mupen64Plus-Next, Mupen64Plus, ParaLLEl N64, DeSmuME, DeSmuME 2015 |
+| Virtual Boy | Beetle VB |
+| Mega Drive, Master System, 32X | Genesis Plus GX, PicoDrive |
+| Saturn, Dreamcast | Beetle Saturn, Yabause, Flycast |
+| PlayStation, PSP | Beetle PSX, PCSX ReARMed, PPSSPP |
+| Arcade | FB Alpha 2012 (also CPS-1, CPS-2, CPS-3, Neo Geo), MAME 2000, 2003, 2003-Plus, 2010, 2015 |
+| Atari | Stella 2014, ProSystem, Handy, Beetle Lynx, Virtual Jaguar, Atari800, Hatari |
+| PC Engine, PC-FX | Beetle PCE Fast, Beetle SuperGrafx, Beetle PC-FX |
+| Neo Geo Pocket, WonderSwan | Beetle NeoPop, Beetle Cygne |
+| Commodore | VICE (x64, x64sc, x128, xcbm2, xpet, xplus4, xscpu64, xvic) |
+| MSX, 3DO, Vectrex, VMU | blueMSX, fMSX, Opera, vecx, VeMUlator |
+| DOS, adventures, Java ME | DOSBox, DOSBox-SVN, ScummVM, SquirrelJME |
+| Games | 2048, Mr.Boom, PrBoom, TyrQuake, vitaQuake 2 |
+
+### Themes
+
+- XMB icon themes: Monochrome, FlatUI, FlatUX, RetroSystem, Pixel, Systematic,
+  Dot-Art, Automatic, Daite, Custom.
+- Ozone colour themes: all of RetroArch 1.22.2, among them Light, Dark, Nord,
+  Gruvbox Dark, Dracula, Solarized and Purple Rain.
+
+### What differs from upstream RetroArch
+
+- **Audio driver** (`audio/drivers/ps4_audio.c`), from sealedace. The older port
+  ran near buffer underrun, so games crackled and lagged. This driver uses a
+  ring buffer sized from `audio_latency`, a worker thread and dynamic rate
+  control. It is linked into every core.
+- **CJK font fallback** (`gfx/drivers_font_renderer/stb_unicode.c`), from
+  sealedace. Chinese and other CJK names are drawn with the system font.
+- **OpenOrbis port of 1.22.2**: process entry, memory, video, controllers and
+  file paths.
+- **USB keyboard**: the code is there, but the packages are built without it
+  (`HAVE_KEYBOARD=0`).
+
+### Branches
+
+| Branch | Contents |
+| --- | --- |
+| [`retroarch-1.22.2`](https://github.com/Limpster/retroarch-ps4/tree/retroarch-1.22.2) | RetroArch 1.22.2, two packages. Current work. |
+| [`audiofix-build`](https://github.com/Limpster/retroarch-ps4/tree/audiofix-build) | RetroArch 1.8.8 with all cores in one package, as a fallback. Also not tested on a PS4 yet. |
+| `main` | The 1.8.8 source as taken over from sealedace, and this README |
 
 ### Building
 
-Requires the [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
-(tested with v0.5.2). Set `OO_PS4_TOOLCHAIN`, then:
+A push to `retroarch-1.22.2` builds everything with GitHub Actions. To build on
+Ubuntu 24.04, install clang, lld and LLVM 18, nasm, Go and the .NET 8 SDK, make
+the LLVM tools available without version suffix, then:
 
 ```sh
-# menu / frontend eboot
-make -f Makefile.ps4 -j
-
-# with keyboard support, linking a static libretro core archive
-make -f Makefile.ps4 -j HAVE_KEYBOARD=1 CORE=/path/to/<core>_libretro.a
+git clone -b retroarch-1.22.2 https://github.com/Limpster/retroarch-ps4
+cd retroarch-ps4
+ps4-build/toolchain.sh          # OpenOrbis toolchain and package tool
+ps4-build/build-app.sh          # RetroArch menu and core installer
+ps4-build/build-core.sh mgba    # one core, names are in ps4-build/cores.txt
+ps4-build/package.sh app        # RetroArch package
+ps4-build/package.sh cores      # package with the cores built so far
 ```
 
-Each `*_libretro_ps4.self` core is a whole RetroArch+core `fself` launched via
-`sceSystemServiceLoadExec`. The build embeds the standard PS4 system-privilege
-`AUTH_INFO` (a widely published homebrew value, in `Makefile.ps4`) and PAID
-`0x3100000000000002`; link `libc.prx` and `libSceFios2.prx`, and do not link
-`ScePosix`. Packaging as a title (so cores can reach `app0/libc.prx`) is left to
-your own `.pkg` flow.
-
-Build artifacts (`eboot.bin`, `*.oelf`, `*.elf`) are git-ignored.
+The results are in `../ps4-work/release/`. Each `*_libretro_ps4.self` is a whole
+RetroArch with one core inside, so a new RetroArch version needs all cores
+rebuilt.
 
 ### Credits
 
-[libretro/RetroArch](https://github.com/libretro/RetroArch) · the PS4 port by
-[osirizx](https://github.com/osirizx) · the
-[OpenOrbis](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) toolchain.
+[libretro/RetroArch](https://github.com/libretro/RetroArch) and the authors of
+the cores · the PS4 port by [osirizx](https://github.com/osirizx) · audio
+driver, keyboard and CJK fonts by [sealedace](https://github.com/sealedace) ·
+the [OpenOrbis](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) toolchain.
+The README of the original port is kept as
+[`README.upstream.md`](README.upstream.md).
 
 ---
 
 ## 中文
 
-基于 [osirizx/retroarch](https://github.com/osirizx/retroarch)（[libretro/RetroArch](https://github.com/libretro/RetroArch)
-1.8.8 的 PS4 移植版）的分支，用
-[OpenOrbis](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) 工具链重新编译，
-加入三项改动，在 PS4 Pro（系统 12.02，GoldHEN）上开发并测试。原移植版的说明文档
-保留为 [`README.upstream.md`](README.upstream.md)。本项目与所基于的代码一样采用
-GPLv3，见 [`COPYING`](COPYING)。
+面向可运行自制软件的 PS4 的 RetroArch 1.22.2，包含 75 个核心，分为两个安装包。
+本项目是 [sealedace/retroarch-ps4](https://github.com/sealedace/retroarch-ps4) 的分支。
 
-### 改了什么
+> **状态：1.22.2 安装包已编译成功并通过包校验，但尚未在真实 PS4 上测试。**
 
-- **新的音频驱动**（`audio/drivers/ps4_audio.c`，注册名为 `ps4`）。原版移植用的
-  阻塞式驱动长期贴着缓冲区下溢运行，像 KOF98 这类游戏会爆音、声音滞后。新驱动按
-  `audio_latency` 计算环形缓冲区大小，用独立工作线程加动态采样率控制，测试内容下
-  无下溢、无爆音、不滞后。
-- **USB 键盘支持**（`input/drivers/ps4_input.c`，用 `HAVE_KEYBOARD=1` 编译）。
-  零售版 `libSceKeyboard` 只导出 `sceKeyboard*`，函数在运行时解析；句柄每进程只
-  打开一次，按下的键用集合跟踪，所以同时按多个键（格斗游戏搓招）也能正常识别，
-  并在 `ps4_input_state` 中处理键盘绑定。
-- **中日韩字体回退**（`gfx/drivers_font_renderer/stb_unicode.c`）。菜单自带字体
-  只覆盖拉丁字符，缺的字改用系统的 `chinese-fallback-font.ttf` 绘制，于是列表和
-  游戏名里的中文（及其他 CJK 文字）能正常显示，不再是方块。
+### 安装包
 
-以及上述功能依赖的 OpenOrbis v0.5.x 适配工作：替换的进程入口
-（`frontend/drivers/platform_orbis_crt.c`）、针对 FreeBSD 内核的
-`CLOCK_MONOTONIC` 修正（`defines/oosdk_fixups.h`）、Piglet/`eglSwapInterval`
-处理，以及 `Makefile.ps4`。
+- **RetroArch 1.22.2**（`RAFX00003`）：菜单、全部图标与配色主题、核心信息、游戏数据库、
+  GLSL 着色器、覆盖层。
+- **RetroArch Cores**（`RAFX00004`）：75 个核心，以及把核心复制到硬盘的安装程序。
+  PS4 应用无法读取其他应用的安装包，因此需要启动一次来完成复制。
 
-### 编译
+### 安装
 
-需要 [OpenOrbis PS4 工具链](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
-（在 v0.5.2 上测试）。设好 `OO_PS4_TOOLCHAIN` 后：
+1. 将 `libScePigletv2VSH.sprx` 和 `libSceShaccVSH.sprx` 放入
+   `/data/self/system/common/lib/`。这两个是索尼的文件，本项目不提供；缺少时 RetroArch
+   会立即退出。
+2. 从[首个完整构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52412543051)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2)下载 `RetroArch-PKG` 和
+   `RetroArch-Cores-PKG`（需登录 GitHub，文件保留 90 天），解压后安装两个包。
+3. 启动一次 **RetroArch Cores**，等待提示 75 个核心安装完成（提示为德语）。
+4. 启动 **RetroArch 1.22.2**。此时可以删除核心安装包。
 
-```sh
-# 菜单 / 前端 eboot
-make -f Makefile.ps4 -j
+每个安装包约 1.6 GB，复制核心另需约 1.6 GB。存档和 BIOS 位于 `/data/retroarch/`，与旧的
+1.8.8 版本共用；设置位于 `/data/retroarch-1.22/`。不包含游戏和 BIOS。
 
-# 带键盘支持，链接一个静态 libretro 核心库
-make -f Makefile.ps4 -j HAVE_KEYBOARD=1 CORE=/path/to/<core>_libretro.a
-```
-
-每个 `*_libretro_ps4.self` 核心都是一个完整的 RetroArch+核心 `fself`，由
-`sceSystemServiceLoadExec` 启动。编译时会嵌入标准的 PS4 系统权限 `AUTH_INFO`
-（homebrew 圈内广泛公开的值，在 `Makefile.ps4` 里）和 PAID `0x3100000000000002`；
-需链接 `libc.prx` 和 `libSceFios2.prx`，不要链接 `ScePosix`。打包成应用（让核心能
-访问 `app0/libc.prx`）请用你自己的 `.pkg` 流程。编译产物（`eboot.bin`、`*.oelf`、
-`*.elf`）已在 git 中忽略。
+核心列表、分支说明和编译方法见上方[英文部分](#english)。
 
 ### 致谢
 
 [libretro/RetroArch](https://github.com/libretro/RetroArch) · PS4 移植作者
-[osirizx](https://github.com/osirizx) ·
+[osirizx](https://github.com/osirizx) · 音频驱动、键盘与中日韩字体作者
+[sealedace](https://github.com/sealedace) ·
 [OpenOrbis](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain) 工具链。
