@@ -191,7 +191,7 @@ CRT1     := crt1_orbis.o
 # run (libc++'s setup of std::cout), and spreads .data.*, .tdata.* and .tbss.*.
 LINK_X   := link_orbis.x
 # See frontend/drivers/platform_orbis_abi.c and platform_orbis_mem.c
-WRAPPED  := mmap munmap mprotect shm_open shm_unlink ftruncate close sysconf access chdir getcwd \
+WRAPPED  := mmap munmap mprotect shm_open shm_unlink ftruncate close sysconf access chdir getcwd realpath \
             $(addprefix sem_,init destroy post wait timedwait trywait getvalue) \
             pthread_once sigaction pthread_mutex_init pthread_cond_init \
             $(addprefix pthread_mutexattr_,init destroy settype gettype setpshared getpshared setprotocol getprotocol) \

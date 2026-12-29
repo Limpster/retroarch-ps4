@@ -36,4 +36,6 @@ end=$(llvm-readelf -SW "$RA/retroarch_ps4.elf" | sed 's/^ *\[ *[0-9]*\] *//' | a
 load=$(llvm-readelf -lW "$RA/retroarch_ps4.oelf" 2>/dev/null | awk '$1=="LOAD"{a=$3; m=$6} END{print a, m}')
 set -- $end $load; [ $(($1 + $2)) -le $(($3 + $4)) ] || fail ".bss longer than its segment"
 llvm-nm -u "$RA/retroarch_ps4.elf" | grep -E ' (pthread_(spin_init|barrierattr_init|mutexattr_(set|get)(prioceiling|robust|kind_np))|_?sigaction_np)$' && fail "kernel type not handled"
+# Functions of Linux that always fail here (the toolchain's libc has them, but only sets ENOSYS): for the log.
+echo "$n, Linux only:" $(llvm-nm "$RA/retroarch_ps4.elf" | awk '{print $NF}' | sort -u | grep -xE 'epoll_create1?|eventfd|timerfd_create|signalfd|inotify_init1?|memfd_create|mremap|shmget|shmat|semget|msgget|mq_open|getrandom|uname|sysinfo|times|readlink(at)?|accept4|dup3|ppoll|sched_[gs]etaffinity|sched_getcpu|sched_[gs]et(param|scheduler)|prctl|posix_fallocate(64)?|copy_file_range|sbrk|link|symlink|fchmodat|unlinkat|mkdirat|renameat|utimensat|futimesat|fstatat(64)?|faccessat|chown|umask|setsid|syscall')
 mkdir -p "$ROOT/out/cores"; mv "$RA/eboot.bin" "$ROOT/out/cores/${n}_libretro_ps4.self"; ls -la "$ROOT/out/cores"

@@ -70,7 +70,7 @@ dosbox_svn|libretro/dosbox-svn|cde336e86fb71a036a560912f6fa19aa6aa3ac41|libretro
 mame2010|libretro/mame2010-libretro|16a9093cf0fded4895c035e7fb01e88f38eaf08d|.|Makefile|VRENDER=soft|-Dpath_default_slash()="/"
 mame2015|libretro/mame2015-libretro|7adbf440d5f554097f58f8c6ebb673adc4320a31|.|Makefile||-include pthread.h|pick
 fbneo|libretro/FBNeo|c80a9ca5fec60d8928012ed05bed22f62aafeb9f|src/burner/libretro|Makefile||
-mame|libretro/mame|cc989eb6a2682f4f49ed968cfe24176714c933bf|.|Makefile.libretro|TARGETOS=linux CROSS_BUILD=1 LIBRETRO_STATIC=1 NOASM=1 FORCE_DRC_C_BACKEND=1 DONT_USE_NETWORK=1 NO_OPENGL=1 USE_QTDEBUG=0 OPTIMIZE=2 SUBTARGET=arcade SOURCEFILTER=src/mame/arcade.flt|-DFIONBIO=0x8004667e -DFIONREAD=0x4004667f -DTIOCGWINSZ=0x40087468|pick
+mame|libretro/mame|cc989eb6a2682f4f49ed968cfe24176714c933bf|.|Makefile.libretro|TARGETOS=linux CROSS_BUILD=1 LIBRETRO_STATIC=1 NOASM=1 FORCE_DRC_C_BACKEND=1 DONT_USE_NETWORK=1 NO_OPENGL=1 USE_QTDEBUG=0 OPTIMIZE=2 SUBTARGET=arcade SOURCEFILTER=src/mame/arcade.flt|-DFIONBIO=0x8004667e -DFIONREAD=0x4004667f -DTIOCGWINSZ=0x40087468 -DASIO_DISABLE_EPOLL -DASIO_DISABLE_EVENTFD -DASIO_DISABLE_TIMERFD|pick
 scummvm|libretro/scummvm|9ca99835452ed8a1c2ef22d6e30a4795e5417877|backends/platform/libretro|Makefile||
 dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretro|Makefile||-include fcntl.h -include endian.h
 flycast|libretro/flycast|4bc5ea6c68eac5b9743298cb2c1e3abb7920c71f|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_OIT=0|

@@ -21,13 +21,28 @@
 #define _GNU_SOURCE /* the registers' names in <signal.h> */
 #endif
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <ucontext.h>
+
+/* ps4-build/toolchain.sh corrects these in the headers */
+_Static_assert(offsetof(struct stat, st_atim) == 24
+      && offsetof(struct stat, st_size) == 72
+      && sizeof(struct stat) == 120, "struct stat");
+_Static_assert(offsetof(struct flock, l_type) == 20
+      && sizeof(struct flock) == 32, "struct flock");
+_Static_assert(offsetof(struct sockaddr_storage, ss_family) == 1
+      && sizeof(struct sockaddr_storage) == 128, "struct sockaddr_storage");
+_Static_assert(CLOCK_MONOTONIC == 4 && MSG_DONTWAIT == 0x80, "constants");
 
 int sceKernelUsleep(unsigned int usec);
 
@@ -384,6 +399,52 @@ char *__wrap_getcwd(char *buf, size_t size)
    }
    memcpy(buf, orbis_cwd, len);
    return buf;
+}
+
+/* The toolchain's realpath() asks Linux's /proc and always fails. There are
+ * no links to follow, so it is enough to clean up the path. */
+
+char *__wrap_realpath(const char *path, char *resolved)
+{
+   struct stat st;
+   char tmp[2 * sizeof(orbis_cwd)];
+   char out[sizeof(orbis_cwd)];
+   char *part, *next;
+   size_t len = 0;
+
+   if (!path || !*path)
+   {
+      errno = path ? ENOENT : EINVAL;
+      return NULL;
+   }
+   if (snprintf(tmp, sizeof(tmp), "%s/%s", *path == '/' ? "" : orbis_cwd,
+            path) >= (int)sizeof(out))
+   {
+      errno = ENAMETOOLONG;
+      return NULL;
+   }
+   if (stat(path, &st))
+      return NULL;
+
+   for (part = tmp; part; part = next)
+   {
+      if ((next = strchr(part, '/')))
+         *next++ = '\0';
+      if (!*part || !strcmp(part, "."))
+         continue;
+      if (!strcmp(part, ".."))
+         while (len && out[--len] != '/');
+      else
+      {
+         out[len++] = '/';
+         memcpy(out + len, part, strlen(part));
+         len += strlen(part);
+      }
+   }
+   if (!len)
+      out[len++] = '/';
+   out[len] = '\0';
+   return resolved ? strcpy(resolved, out) : strdup(out);
 }
 
 /* Signals
