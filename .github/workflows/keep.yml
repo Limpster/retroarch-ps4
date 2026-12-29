@@ -1,0 +1,24 @@
+name: Keep packages
+# Copies the packages of the runs named in runs.txt into draft releases. Drafts do not expire
+# and are only visible to people with write access to the repository.
+on:
+  push:
+    branches: [archive]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  keep:
+    runs-on: ubuntu-24.04
+    env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+    steps:
+      - run: |
+          set -e; df -h / | tail -1
+          curl -sfH "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "https://api.github.com/repos/$GH_REPO/contents/runs.txt?ref=$GITHUB_SHA" > runs.txt
+          while read -r run tag; do
+            gh release view "$tag" >/dev/null 2>&1 && { echo "$tag is there"; continue; }
+            rm -rf d; for a in RetroArch-PKG RetroArch-Cores-PKG Alle-Cores; do gh run download "$run" -n "$a" -D "d/$a"; done
+            tar -C d/Alle-Cores -cf - . | zstd -T0 -q -o "d/cores-$tag.tar.zst"; ls -la d d/*PKG
+            (cd d && sha256sum */*.pkg) | sed 's|  .*/|  |' > d/SHA256SUMS; cat d/SHA256SUMS
+            gh release create "$tag" --draft --title "PS4 packages $tag" --notes "Run $run. Draft, not published." d/*PKG/*.pkg d/*.tar.zst d/SHA256SUMS
+          done < runs.txt
