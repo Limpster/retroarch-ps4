@@ -36,7 +36,8 @@ OBJ += memory/ps4/user_mem.o \
 			audio/drivers/ps4_audio.o \
 			gfx/drivers_context/orbis_ctx.o \
 			frontend/drivers/platform_orbis.o \
-			frontend/drivers/platform_orbis_crt.o
+			frontend/drivers/platform_orbis_crt.o \
+			frontend/drivers/platform_orbis_abi.o
 
 ifeq ($(HAVE_GLES3),1)
   DEFINES += -DHAVE_OPENGLES3
@@ -185,7 +186,14 @@ CXXFLAGS := $(TCFLAGS) -isystem $(OO_PS4_TOOLCHAIN)/include/c++/v1 -std=gnu++11 
 # The toolchain's crt1.o with its entry disabled: its process parameters
 # are kept, the entry is frontend/drivers/platform_orbis_crt.c
 CRT1     := crt1_orbis.o
-LDFLAGS  := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x --eh-frame-hdr $(LIBDIRS) $(LIBS) $(CRT1)
+# The toolchain's script leaves out constructors with a priority, which then never
+# run (libc++'s setup of std::cout), and spreads .data.*, .tdata.* and .tbss.*.
+LINK_X   := link_orbis.x
+# See frontend/drivers/platform_orbis_abi.c
+WRAPPED  := pthread_once sigaction pthread_mutex_init pthread_cond_init \
+            $(addprefix pthread_mutexattr_,init destroy settype gettype setpshared getpshared setprotocol getprotocol) \
+            $(addprefix pthread_condattr_,init destroy setclock getclock setpshared getpshared)
+LDFLAGS  := -m elf_x86_64 -pie --script $(LINK_X) --eh-frame-hdr $(LIBDIRS) $(LIBS) $(CRT1) $(addprefix --wrap=,$(WRAPPED))
 ARFLAGS  := rcs $(INCDIRS)
 
 ifeq ($(DEBUG), 1)
@@ -216,11 +224,16 @@ $(CRT1): $(OO_PS4_TOOLCHAIN)/lib/crt1.o
 	$(PREFIX)llvm-objcopy --redefine-sym _start=_oo_start_unused \
 		--redefine-sym _start_ps4_c=_oo_start_ps4_c_unused $< $@
 
-$(TARGET).elf: $(OBJ) $(CRT1)
+$(LINK_X): $(OO_PS4_TOOLCHAIN)/link.x
+	sed -e 's/\*(\.init_array);/KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))); KEEP(*(.init_array));/' \
+	    -e 's/\*(\.\(data\|tdata\|tbss\))/*(.\1 .\1.*)/' $< > $@
+	[ $$(grep -cE 'SORT_BY_INIT_PRIORITY|\*\(\.(data|tdata|tbss) \.' $@) = 4 ] || { rm -f $@; exit 1; }
+
+$(TARGET).elf: $(OBJ) $(CRT1) $(LINK_X)
 	$(LD) $(OBJ) -o $(TARGET).elf $(LDFLAGS)
 	$(OO_PS4_TOOLCHAIN)/bin/$(CDIR)/create-fself -in=$(TARGET).elf -out=$(TARGET).oelf --eboot eboot.bin --paid 0x3100000000000002 --authinfo $(AUTH_INFO)
 
 clean:
-	rm -f $(OBJ) $(CRT1) $(TARGET).elf $(TARGET).oelf
+	rm -f $(OBJ) $(CRT1) $(LINK_X) $(TARGET).elf $(TARGET).oelf
 
 .PHONY: clean all

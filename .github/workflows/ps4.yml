@@ -1,7 +1,7 @@
 name: PS4 build
 on:
   push:
-    branches: [retroarch-1.22.2]
+    branches: [retroarch-1.22.2, retroarch-1.22.2-test]
   workflow_dispatch:
 permissions:
   contents: read

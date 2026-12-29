@@ -23,6 +23,8 @@ if core == 'flycast':
     edit(root + '/core/deps/glsm/glsm.c', lambda s: s.replace('#ifdef CORE\n', '#if defined(CORE) && !defined(HAVE_OPENGLES)\n'))
     for f in ('hw/arm7/arm7_rec.c', 'hw/aica/dsp_x64.c', 'hw/sh4/dyna/driver.c'):  # code buffers inside .text, as on Linux
         edit(root + '/core/' + f, lambda s: s.replace('defined(__linux__)', '(defined(__linux__) || defined(__FreeBSD__))'))
+    # Memory faults: the context has Linux's layout here, see frontend/drivers/platform_orbis_abi.c.
+    edit(root + '/core/libretro/common.c', lambda s: s.replace('#ifdef __linux__\n   bicopy(reictx->pc, MCTX(.gregs[REG_RIP])', '#if 1\n   bicopy(reictx->pc, MCTX(.gregs[REG_RIP])'))
 if core == 'pcsx_rearmed':
     edit(root + '/frontend/main.c', lambda s: s.replace('__has_builtin(__builtin_cpu_init)', '0'))
 if core == 'desmume':
