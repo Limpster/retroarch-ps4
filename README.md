@@ -44,7 +44,7 @@ looks for them.
 ### Installation
 
 1. Download `RetroArch-PKG` and `RetroArch-Cores-PKG` from the
-   [first complete build](https://github.com/Limpster/retroarch-ps4/actions/runs/52412543051) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2). GitHub asks you to sign in
+   [current build](https://github.com/Limpster/retroarch-ps4/actions/runs/52512534579) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2). GitHub asks you to sign in
    and deletes build files after 90 days. Unpack the ZIP files.
 2. Install both packages.
 3. Start **RetroArch Cores** once and wait for the message that 75 cores are
@@ -85,6 +85,26 @@ Some cores need a file in `system/`, for example Hatari (`tos.img`).
 | DOS, adventures, Java ME | DOSBox, DOSBox-SVN, ScummVM, SquirrelJME |
 | Games | 2048, Mr.Boom, PrBoom, TyrQuake, vitaQuake 2 |
 
+### Keyboard and controllers
+
+A USB keyboard and controllers can be used at the same time; controllers can be
+switched on later. The keys are RetroArch's defaults:
+
+| Key | Function |
+| --- | --- |
+| Arrow keys, Z, X, A, S | D-pad, B, A, Y, X (RetroPad) |
+| Q, W | L, R |
+| Enter, right Shift | Start, Select |
+| F1 | Menu |
+| F2, F4 | Save state, load state |
+| Scroll Lock | Game Focus: all keys go to the core |
+| Esc | Quit (press twice) |
+
+Key names follow the US layout, so on a German keyboard "Z" is the key labelled
+Y. Turn on Game Focus to type in computer cores such as DOSBox or VICE. Text in
+the menu follows the German layout when the menu language is German, otherwise
+the US layout.
+
 ### Themes
 
 - XMB icon themes: Monochrome, FlatUI, FlatUX, RetroSystem, Pixel, Systematic,
@@ -102,8 +122,8 @@ Some cores need a file in `system/`, for example Hatari (`tos.img`).
   sealedace. Chinese and other CJK names are drawn with the system font.
 - **OpenOrbis port of 1.22.2**: process entry, memory, video, controllers and
   file paths.
-- **USB keyboard**: the code is there, but the packages are built without it
-  (`HAVE_KEYBOARD=0`).
+- **USB keyboard** (`input/drivers/ps4_input.c`), from sealedace, ported to
+  1.22.2 and extended. It works next to the controllers, see below.
 
 ### Branches
 
@@ -163,10 +183,12 @@ The README of the original port is kept as
 1. 将 `libScePigletv2VSH.sprx` 和 `libSceShaccVSH.sprx` 放入
    `/data/self/system/common/lib/`。这两个是索尼的文件，本项目不提供；缺少时 RetroArch
    会立即退出。
-2. 从[首个完整构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52412543051)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2)下载 `RetroArch-PKG` 和
+2. 从[当前构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52512534579)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2)下载 `RetroArch-PKG` 和
    `RetroArch-Cores-PKG`（需登录 GitHub，文件保留 90 天），解压后安装两个包。
 3. 启动一次 **RetroArch Cores**，等待提示 75 个核心安装完成（提示为德语）。
 4. 启动 **RetroArch 1.22.2**。此时可以删除核心安装包。
+
+支持 USB 键盘与手柄同时使用。
 
 每个安装包约 1.6 GB，复制核心另需约 1.6 GB。存档和 BIOS 位于 `/data/retroarch/`，与旧的
 1.8.8 版本共用；设置位于 `/data/retroarch-1.22/`。不包含游戏和 BIOS。
