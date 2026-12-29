@@ -22,6 +22,7 @@ else
   cut -d'|' -f1 "$HERE/cores.txt" | while read -r n; do cp "$ROOT/info/${n}_libretro.info" info/ 2>/dev/null || echo "no info: $n"; done
   # Upstream has no info for the old mupen64plus core.
   sed 's/^display_name = .*/display_name = "Nintendo - Nintendo 64 (Mupen64Plus)"/; s/^corename = .*/corename = "Mupen64Plus"/' "$ROOT/info/mupen64plus_next_libretro.info" > info/mupen64plus_libretro.info
+  sed 's/^display_name = .*/display_name = "Nintendo - Nintendo 64 (Mupen64Plus-Next Vulkan)"/; s/^corename = .*/corename = "Mupen64Plus-Next Vulkan"/' "$ROOT/info/mupen64plus_next_libretro.info" > info/mupen64plus_next_vulkan_libretro.info
   fetch libretro/retroarch-assets dd61d066d981ee34a7dc9ca56d98b78dcaa30855 "$ROOT/assets"; mkdir assets
   for d in xmb ozone glui rgui fonts pkg sounds wallpapers COPYING; do cp -r "$ROOT/assets/$d" assets/; done
   rm -rf assets/pkg/wiiu
@@ -34,6 +35,8 @@ else
   files libretro/libretro-database ebd053693daaf0b355afad39ef9a0d4d0c892f2f "$ROOT/db" rdb; mkdir database; cp -r "$ROOT/db/rdb" database/rdb
   fetch libretro/glsl-shaders 4e970d4c16a9ea46ae3426d9c339a47326d85082 "$ROOT/glsl"; mkdir shaders; cp -r "$ROOT/glsl" shaders/shaders_glsl
   fetch libretro/common-overlays d57cf07471b513557551e40e220d163847679464 "$ROOT/overlays"; cp -r "$ROOT/overlays" overlays; mkdir -p overlays/keyboards
+  # For the cores that draw with Vulkan.
+  fetch libretro/slang-shaders 4020ae98fbfe32e0e45938a65efa232d89bf7d03 "$ROOT/slang"; cp -r "$ROOT/slang" shaders/shaders_slang; rm -rf shaders/shaders_slang/{test,.git*}
   rm -rf shaders/shaders_glsl/.git* overlays/.git*; touch overlays/keyboards/.keep
 fi
 find . -type d -empty -delete

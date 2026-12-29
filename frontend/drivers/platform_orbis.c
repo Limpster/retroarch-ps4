@@ -120,8 +120,14 @@ OrbisGlobalConf *myConf;
 
 static char eboot_path[512];
 static char user_path[512];
+#ifndef HAVE_VULKAN
 SceKernelModule s_piglet_module;
 SceKernelModule s_shacc_module;
+#else
+/* DolphinPS4's runtime: finds out how this console lets a program map
+ * memory for code it writes itself, for the recompilers. */
+int ps4_exec_probe(void);
+#endif
 
 static enum frontend_fork orbis_fork_mode = FRONTEND_FORK_NONE;
 
@@ -193,6 +199,10 @@ int main(int argc, char *argv[])
      "libSceNet",
      "libSceAudioOut",
      "libScePad",
+#if defined(HAVE_VULKAN)
+     "libSceVideoOut",
+     "libSceGnmDriver",
+#endif
 #if defined(HAVE_MOUSE)
      "libSceMouse",
 #endif
@@ -222,6 +232,7 @@ int main(int argc, char *argv[])
        orbis_boot_logf("load %s -> 0x%08X\n", file_path, (uint32_t)ret);
    }
 
+#ifndef HAVE_VULKAN
    {
       char system_dir[PATH_MAX_LENGTH];
       const char *dirs[3];
@@ -246,6 +257,7 @@ int main(int argc, char *argv[])
       sceKernelUsleep(6000000);
       return -1;
    }
+#endif
 
    /* Piglet's shader cache directory has to exist before the context. */
    mkdir(SETTINGS_PATH, 0777);
@@ -257,7 +269,12 @@ int main(int argc, char *argv[])
             "Paket \"RetroArch Cores\" installieren und einmal starten");
    else
 #endif
+#ifdef HAVE_VULKAN
+   orbis_boot_logf("executable memory: method %d\n", ps4_exec_probe());
+   orbis_boot_notify("RetroArch: Vulkan-Core, starte");
+#else
    orbis_boot_notify("RetroArch: Grafikmodule OK, starte");
+#endif
    sceSystemServiceHideSplashScreen();
 
 #if defined(HAVE_LIBORBIS)
