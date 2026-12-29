@@ -7,7 +7,7 @@
 
 [English](#english) · [中文](#中文)
 
-RetroArch 1.22.2 for a PS4 that runs homebrew, with 75 cores, as two separate
+RetroArch 1.22.2 for a PS4 that runs homebrew, with 78 cores, as two separate
 packages. A fork of [sealedace/retroarch-ps4](https://github.com/sealedace/retroarch-ps4),
 which is based on the PS4 port of RetroArch 1.8.8 by
 [osirizx](https://github.com/osirizx/retroarch).
@@ -26,7 +26,7 @@ This is GPLv3 software, like the code it builds on. See [`COPYING`](COPYING).
 | Package | Title ID | Contents |
 | --- | --- | --- |
 | RetroArch 1.22.2 | `RAFX00003` | Menu, all icon and colour themes, core info, game databases, GLSL shaders, overlays |
-| RetroArch Cores | `RAFX00004` | 75 cores, PPSSPP data files, and an installer that copies them to the hard disk |
+| RetroArch Cores | `RAFX00004` | 78 cores, PPSSPP data files, and an installer that copies them to the hard disk |
 
 A PS4 title cannot open another title's package. That is why the cores package
 is an app that you start once: it copies the cores to the place where RetroArch
@@ -38,17 +38,17 @@ looks for them.
 - `libScePigletv2VSH.sprx` and `libSceShaccVSH.sprx` in
   `/data/self/system/common/lib/`. They are Sony files and not part of this
   project. RetroArch exits right away without them.
-- About 1.6 GB for each package, plus another 1.6 GB for the copied cores. The
+- About 1.8 GB for each package, plus another 1.8 GB for the copied cores. The
   cores package can be deleted after the copy.
 
 ### Installation
 
 1. Download `RetroArch-PKG` and `RetroArch-Cores-PKG` from the
-   [current build](https://github.com/Limpster/retroarch-ps4/actions/runs/52512534579) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2). GitHub asks you to sign in
+   [current build](https://github.com/Limpster/retroarch-ps4/actions/runs/52522056155) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2). GitHub asks you to sign in
    and deletes build files after 90 days. Unpack the ZIP files.
 2. Install both packages.
-3. Start **RetroArch Cores** once and wait for the message that 75 cores are
-   installed (it is shown in German: "fertig, 75 Cores installiert").
+3. Start **RetroArch Cores** once and wait for the message that 78 cores are
+   installed (it is shown in German: "fertig, 78 Cores installiert").
 4. Start **RetroArch 1.22.2**. You can delete the cores package now.
 
 ### Files on the PS4
@@ -69,15 +69,15 @@ Some cores need a file in `system/`, for example Hatari (`tos.img`).
 | System | Cores |
 | --- | --- |
 | Game Boy, Color, Advance | mGBA, Gambatte, SameBoy, Gearboy, VBA-M, VBA Next, Beetle GBA |
-| NES | FCEUmm, Nestopia, QuickNES, Mesen |
-| SNES | Snes9x, Snes9x 2002, 2005 and 2010, Mesen-S, Beetle bsnes |
+| NES | FCEUmm, Nestopia, QuickNES, Mesen, MesenCE |
+| SNES | Snes9x, Snes9x 2002, 2005 and 2010, Mesen-S, MesenCE, Beetle bsnes |
 | Nintendo 64, DS | Mupen64Plus-Next, Mupen64Plus, ParaLLEl N64, DeSmuME, DeSmuME 2015 |
 | Virtual Boy | Beetle VB |
 | Mega Drive, Master System, 32X | Genesis Plus GX, PicoDrive |
 | Saturn, Dreamcast | Beetle Saturn, Yabause, Flycast |
 | PlayStation, PSP | Beetle PSX, PCSX ReARMed, PPSSPP |
-| Arcade | FB Alpha 2012 (also CPS-1, CPS-2, CPS-3, Neo Geo), MAME 2000, 2003, 2003-Plus, 2010, 2015 |
-| Atari | Stella 2014, ProSystem, Handy, Beetle Lynx, Virtual Jaguar, Atari800, Hatari |
+| Arcade | FinalBurn Neo, FB Alpha 2012 (also CPS-1, CPS-2, CPS-3, Neo Geo), MAME 2000, 2003, 2003-Plus, 2010, 2015 |
+| Atari | Stella 7.0c, Stella 2014, ProSystem, Handy, Beetle Lynx, Virtual Jaguar, Atari800, Hatari |
 | PC Engine, PC-FX | Beetle PCE Fast, Beetle SuperGrafx, Beetle PC-FX |
 | Neo Geo Pocket, WonderSwan | Beetle NeoPop, Beetle Cygne |
 | Commodore | VICE (x64, x64sc, x128, xcbm2, xpet, xplus4, xscpu64, xvic) |
@@ -166,7 +166,7 @@ The README of the original port is kept as
 
 ## 中文
 
-面向可运行自制软件的 PS4 的 RetroArch 1.22.2，包含 75 个核心，分为两个安装包。
+面向可运行自制软件的 PS4 的 RetroArch 1.22.2，包含 78 个核心，分为两个安装包。
 本项目是 [sealedace/retroarch-ps4](https://github.com/sealedace/retroarch-ps4) 的分支。
 
 > **状态：1.22.2 安装包已编译成功并通过包校验，但尚未在真实 PS4 上测试。**
@@ -175,7 +175,7 @@ The README of the original port is kept as
 
 - **RetroArch 1.22.2**（`RAFX00003`）：菜单、全部图标与配色主题、核心信息、游戏数据库、
   GLSL 着色器、覆盖层。
-- **RetroArch Cores**（`RAFX00004`）：75 个核心，以及把核心复制到硬盘的安装程序。
+- **RetroArch Cores**（`RAFX00004`）：78 个核心，以及把核心复制到硬盘的安装程序。
   PS4 应用无法读取其他应用的安装包，因此需要启动一次来完成复制。
 
 ### 安装
@@ -183,14 +183,14 @@ The README of the original port is kept as
 1. 将 `libScePigletv2VSH.sprx` 和 `libSceShaccVSH.sprx` 放入
    `/data/self/system/common/lib/`。这两个是索尼的文件，本项目不提供；缺少时 RetroArch
    会立即退出。
-2. 从[当前构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52512534579)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2)下载 `RetroArch-PKG` 和
+2. 从[当前构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52522056155)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2)下载 `RetroArch-PKG` 和
    `RetroArch-Cores-PKG`（需登录 GitHub，文件保留 90 天），解压后安装两个包。
-3. 启动一次 **RetroArch Cores**，等待提示 75 个核心安装完成（提示为德语）。
+3. 启动一次 **RetroArch Cores**，等待提示 78 个核心安装完成（提示为德语）。
 4. 启动 **RetroArch 1.22.2**。此时可以删除核心安装包。
 
 支持 USB 键盘与手柄同时使用。
 
-每个安装包约 1.6 GB，复制核心另需约 1.6 GB。存档和 BIOS 位于 `/data/retroarch/`，与旧的
+每个安装包约 1.8 GB，复制核心另需约 1.8 GB。存档和 BIOS 位于 `/data/retroarch/`，与旧的
 1.8.8 版本共用；设置位于 `/data/retroarch-1.22/`。不包含游戏和 BIOS。
 
 核心列表、分支说明和编译方法见上方[英文部分](#english)。
