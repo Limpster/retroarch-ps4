@@ -9,10 +9,13 @@ python3 "$HERE/patch.py" "$n" "$S"; cd "$S/$dir" || fail "no directory $dir"
 if [[ "$mk" = cmake:* ]]; then
   mkdir -p "$S/_b"; cd "$S/_b"; cmake "$S/$dir" -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$HERE/occ" -DCMAKE_CXX_COMPILER="$HERE/ocxx" -DCMAKE_AR="$(which llvm-ar)" -DCMAKE_RANLIB="$(which llvm-ranlib)" $args >"$L" 2>&1; make -k -j"$J" "${mk#cmake:}" >>"$L" 2>&1
-else make -k -f "$mk" -j"$J" platform=unix STATIC_LINKING=0 CC="$HERE/occ" CXX="$HERE/ocxx" AR=llvm-ar $args >"$L" 2>&1; fi
+else
+  # MAME generates its makefiles with a tool that has to run on this machine.
+  [ -d 3rdparty/genie ] && { env -u MAKEFLAGS make -f makefile -j"$J" 3rdparty/genie/bin/linux/genie >"$L" 2>&1 || fail "genie"; }
+  make -k -f "$mk" -j"$J" platform=unix STATIC_LINKING=0 CC="$HERE/occ" CXX="$HERE/ocxx" AR=llvm-ar $args >"$L" 2>&1; fi
 grep -E 'error:' "$L" | grep -v 'linker command' | sort | uniq -c | sort -rn | head -25
 [ "$n" = mupen64plus ] && rm -f "$S/libretro-common/glsym/glsym_es2.o"
-find "$S" \( -name '*.o' -o -name '*.obj' \) -size +0 -newer "$ROOT/$n.start" -not -path '*minhook*' -not -path '*CompilerId*' | sort > "$ROOT/$n.objs"; echo "$ROOT/stubs.o" >> "$ROOT/$n.objs"
+find "$S" \( -name '*.o' -o -name '*.obj' \) -size +0 -newer "$ROOT/$n.start" -not -path '*minhook*' -not -path '*CompilerId*' -not -path '*/genie/*' | sort > "$ROOT/$n.objs"; echo "$ROOT/stubs.o" >> "$ROOT/$n.objs"
 cd "$ROOT"; in="@$n.objs"
 if [ "$mode" = pick ]; then # link only what the core refers to, as its own makefile does
   rm -f "$n.all.a"; llvm-ar rcs "$n.all.a" $(cat "$n.objs"); in="$(sed 's/^/-u /' "$HERE/keep.txt" | tr '\n' ' ') $n.all.a"; fi

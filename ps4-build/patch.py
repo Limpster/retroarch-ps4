@@ -31,3 +31,8 @@ if core == 'desmume':
     edit(d + 'frontend/libretro/Makefile.libretro', lambda s: s.replace(
         '-lpthread -lGL -lpcap\n         CXXFLAGS += -DHAVE_OPENGL -std=gnu++11\n         DESMUME_OPENGL = 1\n         DESMUME_OPENGL_CORE = 1',
         '-lpthread\n         CXXFLAGS += -std=gnu++11\n         DESMUME_OPENGL = 0\n         DESMUME_OPENGL_CORE = 0'))
+if core == 'stella':  # the toolchain's libc++ 14 has no ostringstream::view() and fewer transitive includes
+    for d in ('common', 'emucore', 'os/libretro'):
+        for f in glob.glob(root + '/src/' + d + '/**/*.[ch]xx', recursive=True):
+            edit(f, lambda s: s.replace('.view()', '.str()'))
+    edit(root + '/src/common/bspf.hxx', lambda s: s.replace('#include <string_view>\n', '#include <string_view>\n#include <unordered_map>\n', 1))

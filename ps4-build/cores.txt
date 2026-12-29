@@ -9,13 +9,14 @@ nestopia|libretro/nestopia|f7f5868259ded630f4d6a6cb5837d11425b37864|libretro|Mak
 quicknes|libretro/QuickNES_Core|10abc7b4d0d56c5ab6799a6e386f9c938c393551|.|Makefile||
 mesen|libretro/mesen|db07fcfce64cb09e95b4c61bff39d94c457eeddb|Libretro|Makefile||
 mesen-s|libretro/mesen-s|9e4fdeb9b336470bc96beb8765b2e79c86a2da1e|Libretro|Makefile||
+mesen2|libretro/MesenCE|355db60085898d413a5283b754295bc4419b4b69|.|Makefile.libretro|HAVE_LTO=0 USE_GCC=false|-DFIONBIO=0x8004667e
 snes9x2002|libretro/snes9x2002|42779d0fae5da7cb66a5fef21f504a079078d91a|.|Makefile||
 snes9x2005|libretro/snes9x2005|a79dfe9047e7fec58808aefe48ad2bf499c7af11|.|Makefile||
 snes9x2010|libretro/snes9x2010|f373e23d6db29c82aacc1737054221562ea5a644|.|Makefile.libretro||
 mednafen_snes|libretro/beetle-bsnes-libretro|5f05e4c785e936c928ac468e129c55b6f08592cb|.|Makefile||
-sameboy|libretro/sameboy|aa158a889a48b538a0302873704a34577c8eb67d|libretro|Makefile||
+sameboy|LIJI32/SameBoy|90e2899574b7b63c59dce8a7276783426d52a068|libretro|Makefile|BOOTROMS_DIR=../BootROMs/prebuilt|
 vba_next|libretro/vba-next|2527c03da8455180fdc74b39edff373d7216e313|.|Makefile.libretro||
-vbam|libretro/vbam-libretro|115defb3a318258ab84746d45258a1aec19d0b4b|src/libretro|Makefile||
+vbam|visualboyadvance-m/visualboyadvance-m|48ed03b02701b1cd72cbededeb07d9bc18bcee03|src/libretro|Makefile||
 mednafen_gba|libretro/beetle-gba-libretro|b158166237b17253188cfdbe73a8a0b9fe4b3a8c|.|Makefile||
 mednafen_lynx|libretro/beetle-lynx-libretro|fcdefcfb3c11d6d2e71be076a5d3df2e88ab73ed|.|Makefile||
 handy|libretro/libretro-handy|bc55d462f0b2d6b073ea93dc552ebd73cec60fd1|.|Makefile||
@@ -34,6 +35,7 @@ opera|libretro/opera-libretro|ad9d717a44076282f059830ddf52f716bbd844d2|.|Makefil
 prboom|libretro/libretro-prboom|d8d620e2fbf52b7d728ac06274dc1adb41ddbd84|.|Makefile||
 prosystem|libretro/prosystem-libretro|8a88014287c7a01cd568067e5a557d0a2b2a051f|.|Makefile||
 stella2014|libretro/stella2014-libretro|7d1361e407e63f29e52892655069e5fb4096e691|.|Makefile||
+stella|stella-emu/stella|c4016ea4891cb0f90979cb35182214af4c1cb4e7|src/os/libretro|Makefile||
 tyrquake|libretro/tyrquake|87bcbdf46821ee920f0bbbbb5b9fecc01fbd0bc8|.|Makefile||
 vecx|libretro/libretro-vecx|12140f798801cff7e4d132b4eb6f0483538ed243|.|Makefile.libretro|HAS_GPU=0|
 vemulator|libretro/vemulator-libretro|27a062f6ae532e5028e4fb54f523cc689e78146a|.|Makefile||
@@ -52,7 +54,7 @@ mame2003|libretro/mame2003-libretro|6db8b53904ec210b09f998b9e2299d650c6d7614|.|M
 mame2003_plus|libretro/mame2003-plus-libretro|d8f78d701e03bb2b9bf04d19557afe12ac916a3e|.|Makefile||
 parallel_n64|libretro/parallel-n64|e881692d7a6f2520defa65dc465536e85cc61964|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0|
 mupen64plus|libretro/mupen64plus-libretro|ab8134ac90a567581df6de4fc427dd67bfad1b17|.|Makefile|ARCH=x86_64 FORCE_GLES3=1|
-gearboy|libretro/gearboy|a83b0c5d42b881e9490734c1fd7942f841b91895|platforms/libretro|Makefile||
+gearboy|drhelius/Gearboy|7cece907863c58dbe350a57e97816dfe7b1d36aa|platforms/libretro|Makefile||
 desmume2015|libretro/desmume2015|422b688009ccb9f2917c086a8fe79c8cecb030ae|desmume|Makefile.libretro|DESMUME_JIT=0|
 fbalpha2012|libretro/fbalpha2012|0ce31536bef3162fe7e69ff5f555334ec4913cef|svn-current/trunk|makefile.libretro||
 fbalpha2012_cps3|libretro/fbalpha2012_cps3|57f8015c2e0cdebcf42d3add2c314bb7448f9421|svn-current/trunk|makefile.libretro||
@@ -67,6 +69,7 @@ vice_xvic|libretro/vice-libretro|cd72607de795d70fee50b77b8ada053c7847ef55|.|Make
 dosbox_svn|libretro/dosbox-svn|cde336e86fb71a036a560912f6fa19aa6aa3ac41|libretro|Makefile.libretro|WITH_DYNAREC= WITH_FAKE_SDL=1 WITH_IPX=0|-DWITH_FAKE_SDL
 mame2010|libretro/mame2010-libretro|16a9093cf0fded4895c035e7fb01e88f38eaf08d|.|Makefile|VRENDER=soft|-Dpath_default_slash()="/"
 mame2015|libretro/mame2015-libretro|7adbf440d5f554097f58f8c6ebb673adc4320a31|.|Makefile||-include pthread.h|pick
+fbneo|libretro/FBNeo|c80a9ca5fec60d8928012ed05bed22f62aafeb9f|src/burner/libretro|Makefile||
 scummvm|libretro/scummvm|9ca99835452ed8a1c2ef22d6e30a4795e5417877|backends/platform/libretro|Makefile||
 dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretro|Makefile||-include fcntl.h -include endian.h
 flycast|libretro/flycast|4bc5ea6c68eac5b9743298cb2c1e3abb7920c71f|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_OIT=0|
