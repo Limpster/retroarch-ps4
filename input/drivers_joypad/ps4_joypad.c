@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <boolean.h>
 
 #if defined(HAVE_OOSDK)
@@ -266,7 +267,6 @@ static void ps4_joypad_poll(void)
 {
    unsigned player;
    ScePadData buttons;
-   unsigned players_count = num_players;
 
    for (player = 0; player < SCE_USER_SERVICE_MAX_LOGIN_USERS; player++)
    {
@@ -277,11 +277,16 @@ static void ps4_joypad_poll(void)
       if (!ds_joypad_states[player].connected)
          continue;
 
+      memset(&buttons, 0, sizeof(buttons));
       ret     = scePadReadState(ds_joypad_states[player].handle[0],&buttons);
 
-      if (!buttons.connected)
+      /* The handle stays valid while the pad is off, so a pad that is
+       * switched on later, or again, just works. Until then release
+       * everything: the keyboard may be in use alone. */
+      if (ret != 0 || !buttons.connected)
       {
-         ds_joypad_states[player].connected = false;
+         pad_state[i] = 0;
+         memset(analog_state[i], 0, sizeof(analog_state[i]));
          continue;
       }
 

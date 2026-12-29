@@ -506,6 +506,7 @@ const struct rarch_key_map rarch_key_map_ps4[] = {
    { 0x02D, RETROK_MINUS },
    { 0x037, RETROK_PERIOD },
    { 0x038, RETROK_SLASH },
+   { 0x064, RETROK_OEM_102 },
    { 0x027, RETROK_0 },
    { 0x01E, RETROK_1 },
    { 0x01F, RETROK_2 },

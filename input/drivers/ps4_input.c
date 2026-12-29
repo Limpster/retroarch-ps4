@@ -78,6 +78,7 @@ static ps4_kb_close_t      ps4_kb_close      = NULL;
 #include <dbg_keyboard.h>
 #endif
 #include "../input_keymaps.h"
+#include "../../msg_hash.h"
 #define PS4_MAX_SCANCODE 0xE7
 #define PS4_NUM_MODIFIERS 8 /* modifier bits in modifierKey */
 uint8_t modifier_lut[PS4_NUM_MODIFIERS][2] =
@@ -91,6 +92,73 @@ uint8_t modifier_lut[PS4_NUM_MODIFIERS][2] =
    { 0xE3, 0x08 }, /* LGUI */
    { 0xE7, 0x80 }  /* RGUI */
 };
+
+static uint16_t ps4_keyboard_mod(uint32_t modifiers)
+{
+   uint16_t mod = 0;
+   if (modifiers & 0x22)
+      mod |= RETROKMOD_SHIFT;
+   if (modifiers & 0x11)
+      mod |= RETROKMOD_CTRL;
+   if (modifiers & 0x44)
+      mod |= RETROKMOD_ALT;
+   if (modifiers & 0x88)
+      mod |= RETROKMOD_META;
+   return mod;
+}
+
+/* The character a key types, for text fields and cores that read text.
+ * Key codes follow the US layout; characters follow the German layout
+ * when the menu language is German. Text fields are ASCII only. */
+static uint32_t ps4_keyboard_char(unsigned sym, uint32_t modifiers,
+      bool caps)
+{
+   static const char us[2][0x39 - 0x1E + 1]  = {
+      "1234567890\r\x01\b\t -=[]\\\x01;'`,./",
+      "!@#$%^&*()\r\x01\b\t _+{}|\x01:\"~<>?" };
+   /* 1: no ASCII character */
+   static const char de[2][0x39 - 0x1E + 1]  = {
+      "1234567890\r\x01\b\t \x01\x01\x01+#\x01\x01\x01^,.-",
+      "!\"\x01$%&/()=\r\x01\b\t ?`\x01*'\x01\x01\x01\x01;:_" };
+   static const char kp[] = "/*-+\r1234567890.";
+   bool german = *msg_hash_get_uint(MSG_HASH_USER_LANGUAGE) == RETRO_LANGUAGE_GERMAN;
+   bool shift  = (modifiers & 0x22) != 0;
+   char c      = 0;
+
+   if (german && (modifiers & 0x40)) /* AltGr */
+   {
+      switch (sym)
+      {
+         case 0x14: return '@';
+         case 0x24: return '{';
+         case 0x25: return '[';
+         case 0x26: return ']';
+         case 0x27: return '}';
+         case 0x2D: return '\\';
+         case 0x30: return '~';
+         case 0x64: return '|';
+      }
+      return 0;
+   }
+   if (modifiers & 0xDD) /* Ctrl, Alt, GUI */
+      return 0;
+
+   if (sym >= 0x04 && sym <= 0x1D)
+   {
+      if (german && (sym == 0x1C || sym == 0x1D)) /* y, z */
+         sym = 0x1C + 0x1D - sym;
+      return (shift != caps ? 'A' : 'a') + (sym - 0x04);
+   }
+   if (sym >= 0x1E && sym <= 0x38)
+      c = german ? de[shift][sym - 0x1E] : us[shift][sym - 0x1E];
+   else if (sym >= 0x54 && sym <= 0x63)
+      c = kp[sym - 0x54];
+   else if (sym == 0x64)
+      c = german ? (shift ? '>' : '<') : (shift ? '|' : '\\');
+   else if (sym == 0x4C)
+      c = 0x7f;
+   return c == 1 ? 0 : (uint32_t)c;
+}
 #endif
 
 #include <defines/ps4_defines.h>
@@ -174,13 +242,16 @@ static void ps4_input_poll(void *data)
               / sizeof(keyboard_state.keyCode[0]); i++)
         {
            key_sym = keyboard_state.keyCode[i];
+           if (key_sym == 0x32) /* the ISO layout's name for 0x31 */
+              key_sym = 0x31;
            /* 0x01-0x03 are the HID error/rollover codes */
            if (key_sym >= 0x04 && key_sym < 0xE0)
               held[key_sym] = true;
         }
      }
 
-     mod = (uint16_t)(ps4->keyboard_connected ? keyboard_state.modifierKey : 0);
+     modifiers = ps4->keyboard_connected ? keyboard_state.modifierKey : 0;
+     mod       = ps4_keyboard_mod(modifiers);
      for (key_sym = 1; key_sym <= PS4_MAX_SCANCODE; key_sym++)
      {
         key_held = held[key_sym];
@@ -188,7 +259,10 @@ static void ps4_input_poll(void *data)
            continue;
         ps4->keyboard_state[key_sym] = key_held;
         key_code = input_keymaps_translate_keysym_to_rk(key_sym);
-        input_keyboard_event(key_held, key_code, 0, mod, RETRO_DEVICE_KEYBOARD);
+        input_keyboard_event(key_held, key_code,
+              key_held ? ps4_keyboard_char(key_sym, modifiers,
+                 (keyboard_state.led & 2) != 0) : 0,
+              mod, RETRO_DEVICE_KEYBOARD);
      }
    }
 #endif
@@ -326,9 +400,14 @@ static void *ps4_keyboard_sym(int32_t module, const char *debug_name,
       const char *name, bool *is_debug)
 {
    void *sym = NULL;
+   /* The retail functions come first: OpenOrbis documents them, and the
+    * debug variant of ReadState takes a different path in the module. */
+   if (sceKernelDlsym(module, name, &sym) == 0 && sym)
+      return sym;
+   sym = NULL;
    if (sceKernelDlsym(module, debug_name, &sym) == 0 && sym)
       *is_debug = true;
-   else if (sceKernelDlsym(module, name, &sym) != 0)
+   else
       sym = NULL;
    return sym;
 }
