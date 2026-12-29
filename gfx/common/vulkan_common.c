@@ -38,6 +38,9 @@
 
 #include "../../verbosity.h"
 #include "../../configuration.h"
+#ifdef ORBIS
+#include "orbis_vulkan.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -910,6 +913,7 @@ static VkInstance vulkan_context_create_instance_wrapper(void *opaque, const VkI
       case VULKAN_WSI_MVK_IOS:
          required_extensions[required_extension_count++] = "VK_EXT_metal_surface";
          break;
+      case VULKAN_WSI_ORBIS:
       case VULKAN_WSI_NONE:
       default:
          break;
@@ -1702,6 +1706,12 @@ bool vulkan_surface_create(gfx_ctx_vulkan_data_t *vk,
          }
 #endif
          break;
+      case VULKAN_WSI_ORBIS:
+#ifdef ORBIS
+         if (orbis_vulkan_create_surface(&vk->vk_surface) != VK_SUCCESS)
+            return false;
+#endif
+         break;
       case VULKAN_WSI_NONE:
       default:
          return false;
@@ -2401,6 +2411,10 @@ bool vulkan_context_init(gfx_ctx_vulkan_data_t *vk,
 
    vk->wsi_type = type;
 
+#ifdef ORBIS
+   /* The driver is part of the executable. */
+   GetInstanceProcAddr = orbis_vulkan_get_instance_proc_addr;
+#else
    if (!vulkan_library)
    {
 #ifdef _WIN32
@@ -2440,6 +2454,7 @@ bool vulkan_context_init(gfx_ctx_vulkan_data_t *vk,
       RARCH_ERR("[Vulkan] Failed to load vkGetInstanceProcAddr symbol, broken loader?\n");
       return false;
    }
+#endif
 
    vulkan_symbol_wrapper_init(GetInstanceProcAddr);
 
@@ -2628,11 +2643,13 @@ void vulkan_context_destroy(gfx_ctx_vulkan_data_t *vk,
          vkDestroyInstance(vk->context.instance, NULL);
          vk->context.instance = NULL;
 
+#ifndef ORBIS
          if (vulkan_library)
          {
             dylib_close(vulkan_library);
             vulkan_library = NULL;
          }
+#endif
       }
    }
 

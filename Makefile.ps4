@@ -12,6 +12,16 @@ HAVE_STATIC_DUMMY ?= 1
 else
 HAVE_STATIC_DUMMY ?= 0
 endif
+# VULKAN=1 draws with Vulkan instead of the system's OpenGL ES (Piglet), for
+# cores that need it. VK is the directory that ps4-build/mesa.sh has filled:
+# the driver, a heap and headers with the kernel's constants.
+VULKAN ?= 0
+ifeq ($(VULKAN),1)
+ifeq ($(strip $(VK)),)
+$(error VULKAN=1 needs VK=<output directory of ps4-build/mesa.sh>)
+endif
+HAVE_GLES3 := 0
+endif
 HAVE_GLES3 ?= 1
 HAVE_MOUSE ?= 0
 HAVE_KEYBOARD ?= 1
@@ -29,14 +39,21 @@ PC_DEVELOPMENT_UDP_PORT	   =
 OBJ :=
 DEFINES :=
 
-OBJ += memory/ps4/user_mem.o \
-			memory/ps4/user_new.o \
+OBJ += memory/ps4/user_new.o \
 			input/drivers/ps4_input.o \
 			input/drivers_joypad/ps4_joypad.o \
 			audio/drivers/ps4_audio.o \
-			gfx/drivers_context/orbis_ctx.o \
 			frontend/drivers/platform_orbis.o \
 			frontend/drivers/platform_orbis_crt.o
+
+ifeq ($(VULKAN),1)
+OBJ += gfx/drivers_context/orbis_vk_ctx.o \
+			gfx/common/orbis_vulkan.o \
+			memory/ps4/vulkan_mem.o
+else
+OBJ += memory/ps4/user_mem.o \
+			gfx/drivers_context/orbis_ctx.o
+endif
 
 ifeq ($(HAVE_GLES3),1)
   DEFINES += -DHAVE_OPENGLES3
@@ -68,13 +85,8 @@ else
 	HAVE_OVERLAY					:= 1
 	HAVE_VIDEO_LAYOUT 		:= 1
 	HAVE_7ZIP							:= 1
-	HAVE_EGL 							:= 1
 	HAVE_GFX_WIDGETS 			:= 1
-	HAVE_GLSL      				:= 1
 	HAVE_SHADERPIPELINE  	:= 1
-	HAVE_OPENGL  					:= 1
-	HAVE_OPENGLES  				:= 1
-	HAVE_OPENGLES2  			:= 1
 	HAVE_NETWORKING				:= 1
 	HAVE_SOCKET_LEGACY		:= 1
 	HAVE_MENU							:= 1
@@ -104,6 +116,20 @@ else
 	HAVE_CHD 							:= 1
 	HAVE_STATIC_VIDEO_FILTERS = 1
 	HAVE_STATIC_AUDIO_FILTERS = 1
+
+	ifeq ($(VULKAN),1)
+		HAVE_VULKAN := 1
+		HAVE_SLANG := 1
+		HAVE_BUILTINGLSLANG := 1
+		HAVE_SPIRV_CROSS := 1
+		HAVE_SHADERS_COMMON := 1
+	else
+		HAVE_EGL := 1
+		HAVE_GLSL := 1
+		HAVE_OPENGL := 1
+		HAVE_OPENGLES := 1
+		HAVE_OPENGLES2 := 1
+	endif
 
 	ifeq ($(DEBUG), 1)
 		HAVE_NETLOGGER = 1
@@ -142,6 +168,10 @@ LIBDIRS += -L. -Lcores -Lmemory/ps4 -Lbuild -L$(OO_PS4_TOOLCHAIN)/lib
 INCDIRS += -I. -Idefines -Imemory/ps4 -Ideps -Ideps/7zip -Ideps/libz -Ilibretro-common/include -Ideps/stb \
 					 -Ilibretro-common/include/compat/zlib -Ideps/rcheevos/include
 
+ifeq ($(VULKAN),1)
+  INCDIRS += -Igfx/include $(INCLUDE_DIRS)
+endif
+
 ARCHFLAGS += -DORBIS -D__ORBIS__ -DHAVE_OOSDK
 DEFINES += -DHAVE_MAIN -DRARCH_INTERNAL -DRARCH_CONSOLE -DHAVE_FILTERS_BUILTIN \
 					 -DHAVE_XMB -DHAVE_RGUI -DHAVE_OZONE -DHAVE_MATERIALUI \
@@ -171,7 +201,23 @@ ifeq ($(WHOLE_ARCHIVE_LINK), 1)
 endif
 
 PS4_LIBS += -lc -lc++ -lc++abi -lkernel -lSceLibcInternal -lSceSysmodule -lSceSystemService \
-						-lSceUserService -lSceAudioOut -lScePad -lSceNet -lSceNetCtl -lScePigletv2VSH
+						-lSceUserService -lSceAudioOut -lScePad -lSceNet -lSceNetCtl
+PAID     := 0x3100000000000002
+LINK_X   := $(OO_PS4_TOOLCHAIN)/link.x
+ifeq ($(VULKAN),1)
+# The identity of plain homebrew: it is given the 4.5 GiB of memory that the
+# driver allocates from. Piglet would need the other one.
+PAID     := 0x3800000000000035
+LINK_X   := $(VK)/link.x
+PS4_LIBS := $(VK)/radv.o $(wildcard $(VK)/rt/*.o) $(PS4_LIBS) -lunwind -lSceVideoOut -lSceGnmDriver \
+            $(foreach f,malloc free calloc realloc memalign __memalign pthread_once mmap clock_gettime,--wrap=$(f))
+TCEXTRA  := -D__PS4__ -march=btver2 -isystem $(VK)/sysroot/libc-overlay
+CXXSYS   := -isystem $(VK)/sysroot/c++
+else
+PS4_LIBS += -lScePigletv2VSH
+CXXSYS   :=
+CXXLAST  := -isystem $(OO_PS4_TOOLCHAIN)/include/c++/v1
+endif
 
 ifeq ($(strip $(CORE)),)
 LIBS	:= $(PS4_LIBS)
@@ -179,13 +225,13 @@ else
 LIBS	:= $(WHOLE_START) $(CORE) $(WHOLE_END) $(PS4_LIBS)
 endif
 
-TCFLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -include defines/oosdk_fixups.h -isysroot $(OO_PS4_TOOLCHAIN) -isystem $(OO_PS4_TOOLCHAIN)/include -idirafter $(OO_PS4_TOOLCHAIN)/include/orbis -idirafter gfx/include/ANGLE
+TCFLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -c -include defines/oosdk_fixups.h -isysroot $(OO_PS4_TOOLCHAIN) $(TCEXTRA) -isystem $(OO_PS4_TOOLCHAIN)/include -idirafter $(OO_PS4_TOOLCHAIN)/include/orbis -idirafter gfx/include/ANGLE
 CFLAGS   := $(TCFLAGS) -std=gnu11 $(ARCHFLAGS) $(INCDIRS) $(DEFINES)
-CXXFLAGS := $(TCFLAGS) -isystem $(OO_PS4_TOOLCHAIN)/include/c++/v1 -std=gnu++11 $(ARCHFLAGS) $(INCDIRS) $(DEFINES)
+CXXFLAGS := $(CXXSYS) $(TCFLAGS) $(CXXLAST) -std=gnu++11 $(ARCHFLAGS) $(INCDIRS) $(DEFINES)
 # The toolchain's crt1.o with its entry disabled: its process parameters
 # are kept, the entry is frontend/drivers/platform_orbis_crt.c
 CRT1     := crt1_orbis.o
-LDFLAGS  := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x --eh-frame-hdr $(LIBDIRS) $(LIBS) $(CRT1)
+LDFLAGS  := -m elf_x86_64 -pie --script $(LINK_X) --eh-frame-hdr $(LIBDIRS) $(LIBS) $(CRT1)
 ARFLAGS  := rcs $(INCDIRS)
 
 ifeq ($(DEBUG), 1)
@@ -218,7 +264,7 @@ $(CRT1): $(OO_PS4_TOOLCHAIN)/lib/crt1.o
 
 $(TARGET).elf: $(OBJ) $(CRT1)
 	$(LD) $(OBJ) -o $(TARGET).elf $(LDFLAGS)
-	$(OO_PS4_TOOLCHAIN)/bin/$(CDIR)/create-fself -in=$(TARGET).elf -out=$(TARGET).oelf --eboot eboot.bin --paid 0x3100000000000002 --authinfo $(AUTH_INFO)
+	$(OO_PS4_TOOLCHAIN)/bin/$(CDIR)/create-fself -in=$(TARGET).elf -out=$(TARGET).oelf --eboot eboot.bin --paid $(PAID) --authinfo $(AUTH_INFO)
 
 clean:
 	rm -f $(OBJ) $(CRT1) $(TARGET).elf $(TARGET).oelf

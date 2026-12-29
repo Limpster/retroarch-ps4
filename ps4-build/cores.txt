@@ -5,6 +5,7 @@ fceumm|libretro/libretro-fceumm|61d40c753596cea0895701c3a8d27c50714b21b3|.|Makef
 genesis_plus_gx|libretro/Genesis-Plus-GX|5d0164bc3f6795c84bc1f0035554743d14604acc|.|Makefile.libretro||
 picodrive|libretro/picodrive|dbdec263599e9aed2a845899ee7e2c32ee74ef0c|.|Makefile.libretro||
 mupen64plus_next|libretro/mupen64plus-libretro-nx|8623e490a8773fcb6c10f424cebbdb0ac44e88ea|.|Makefile|ARCH=x86_64 FORCE_GLES3=1 HAVE_PARALLEL_RDP=0 HAVE_PARALLEL_RSP=0 HAVE_THR_AL=1 LLE=1 WITH_DYNAREC=x86_64|
+mupen64plus_next_vulkan|libretro/mupen64plus-libretro-nx|8623e490a8773fcb6c10f424cebbdb0ac44e88ea|.|Makefile|ARCH=x86_64 FORCE_GLES3=1 HAVE_PARALLEL_RDP=1 HAVE_PARALLEL_RSP=1 HAVE_THR_AL=1 LLE=1 WITH_DYNAREC=x86_64 CORE_NAME=mupen64plus-vulkan||vk
 nestopia|libretro/nestopia|f7f5868259ded630f4d6a6cb5837d11425b37864|libretro|Makefile||
 quicknes|libretro/QuickNES_Core|10abc7b4d0d56c5ab6799a6e386f9c938c393551|.|Makefile||
 mesen|libretro/mesen|db07fcfce64cb09e95b4c61bff39d94c457eeddb|Libretro|Makefile||

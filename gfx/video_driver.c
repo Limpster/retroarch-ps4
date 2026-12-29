@@ -98,7 +98,7 @@ static const video_display_server_t dispserv_null = {
 };
 
 static const gfx_ctx_driver_t *gfx_ctx_gl_drivers[] = {
-#if defined(ORBIS)
+#if defined(ORBIS) && defined(HAVE_EGL)
    &orbis_ctx,
 #endif
 #if defined(HAVE_VITAGL) | defined(HAVE_VITAGLES)

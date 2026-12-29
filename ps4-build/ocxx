@@ -1,7 +1,8 @@
 #!/bin/bash
 # C++ compiler for cores. libc++ is built with the Linux/musl configuration.
-H=$(cd "$(dirname "$0")" && pwd); T=$OO_PS4_TOOLCHAIN; x=()
+H=$(cd "$(dirname "$0")" && pwd); T=$OO_PS4_TOOLCHAIN; x=(); I=(-isystem "$T/include/c++/v1")
+[ -n "$PS4_VK" ] && XFLAGS="-D__PS4__ -march=btver2 $XFLAGS" && I=(-isystem "$PS4_VK/sysroot/c++" -isystem "$PS4_VK/sysroot/libc-overlay") # see mesa.sh
 case "$*" in *libserial.cpp*|*cdrom_ioctl_linux.cpp*) x=(-U__linux__ -D_LIBCPP_HAS_THREAD_API_PTHREAD);; esac
 exec clang++ --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -include "$H/../defines/oosdk_fixups.h" -isysroot "$T" -DZSTD_DISABLE_ASM=1 \
-  -U__FreeBSD__ -D__linux__=1 -D_GNU_SOURCE -D__CLANG_MAX_ALIGN_T_DEFINED -isystem "$T/include/c++/v1" -isystem "$T/include" \
+  -U__FreeBSD__ -D__linux__=1 -D_GNU_SOURCE -D__CLANG_MAX_ALIGN_T_DEFINED "${I[@]}" -isystem "$T/include" \
   -idirafter "$H/../gfx/include/ANGLE" -idirafter "$H/include" $XFLAGS "$@" "${x[@]}" -fno-lto -Wno-unused-command-line-argument

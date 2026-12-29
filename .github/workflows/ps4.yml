@@ -1,7 +1,7 @@
 name: PS4 build
 on:
   push:
-    branches: [retroarch-1.22.2]
+    branches: [retroarch-1.22.2, 'claude/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -64,6 +64,9 @@ jobs:
         with: {name: base}
       - run: sudo apt-get update -q && sudo apt-get install -yq clang-18 lld-18 llvm-18 nasm zstd bsdextrautils && sudo ln -sf /usr/lib/llvm-18/bin/* /usr/local/bin/
       - run: zstd -dc base.tar.zst | tar -C /home/runner -x && rm base.tar.zst
+      # The Vulkan driver, see mesa.sh.
+      - if: endsWith(matrix.core, '_vulkan')
+        run: sudo apt-get install -yq ninja-build bison flex glslang-tools libdrm-dev pkg-config && pip install --break-system-packages meson==1.13.1 mako pyyaml packaging
       - run: $RA/ps4-build/build-core.sh ${{ matrix.core }}
       - uses: actions/upload-artifact@v4
         with: {name: "core-${{ matrix.core }}", path: /home/runner/w/ps4/out/cores/*.self, retention-days: 3}
