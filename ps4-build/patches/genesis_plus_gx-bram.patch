@@ -1,0 +1,48 @@
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index 91efcf2..e8df5ca 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1204,6 +1204,33 @@ static void bram_save(void)
+     }
+ }
+ 
++/* Backup RAM used to be written only when the content is closed, so that
++ * progress was lost if the frontend was killed (issue #368). Look for changes
++ * every five seconds or so, and write what stayed the same between two looks:
++ * the game is not in the middle of saving then. */
++static uint32_t brm_seen[2];
++static int brm_frames;
++
++static void bram_autosave(void)
++{
++   uint32_t crc[2] = { 0, 0 };
++
++   if (++brm_frames < 300)
++      return;
++   brm_frames = 0;
++
++   crc[0] = crc32(0, scd.bram, 0x2000);
++   if (scd.cartridge.id)
++      crc[1] = crc32(0, scd.cartridge.area, scd.cartridge.mask + 1);
++
++   if (crc[0] == brm_seen[0] && crc[1] == brm_seen[1] &&
++         (crc[0] != brm_crc[0] || (scd.cartridge.id && crc[1] != brm_crc[1])))
++      bram_save();
++
++   brm_seen[0] = crc[0];
++   brm_seen[1] = crc[1];
++}
++
+ static void extract_name(char *buf, const char *path, size_t size)
+ {
+    char *base = strrchr(path, '/');
+@@ -4006,6 +4033,9 @@ void retro_run(void)
+       video_cb(NULL, vwidth - vwoffset, vheight, 720 * 2);
+ 
+    audio_cb(soundbuffer, soundbuffer_size);
++
++   if (system_hw == SYSTEM_MCD)
++      bram_autosave();
+ }
+ 
+ #undef  CHUNKSIZE
