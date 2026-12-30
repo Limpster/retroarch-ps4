@@ -31,6 +31,10 @@
 
 #include "../../frontend/frontend_driver.h"
 #include "../../configuration.h"
+#include "../video_driver.h"
+#ifdef HAVE_MENU
+#include "../../menu/menu_driver.h"
+#endif
 #include <defines/ps4_defines.h>
 
 #ifdef HAVE_EGL
@@ -67,6 +71,8 @@ typedef struct
     bool resize;
     unsigned width, height;
     float refresh_rate;
+    uint64_t next_swap; /* us, process time */
+    unsigned interval;  /* 0: as fast as possible */
 } orbis_ctx_data_t;
 
 /* TODO/FIXME - static globals */
@@ -224,7 +230,7 @@ static bool orbis_ctx_set_video_mode(void *data,
     ctx_orbis->native_window.width  = ctx_orbis->width;
     ctx_orbis->native_window.height = ctx_orbis->height;
 
-    ctx_orbis->refresh_rate = 60;
+    ctx_orbis->refresh_rate = 60.0f / 1.001f;
 
 #ifdef HAVE_EGL
     if (!egl_create_context(&ctx_orbis->egl, contextAttributeList))
@@ -275,16 +281,67 @@ static bool orbis_ctx_suppress_screensaver(void *data, bool enable) { return fal
 static void orbis_ctx_set_swap_interval(void *data,
       int swap_interval)
 {
-#ifdef HAVE_EGL
    orbis_ctx_data_t *ctx_orbis = (orbis_ctx_data_t *)data;
+   ctx_orbis->interval         = swap_interval < 0
+      ? -swap_interval : swap_interval;
+   ctx_orbis->next_swap        = 0;
+#ifdef HAVE_EGL
+   /* Never 1: with it, Piglet's eglSwapBuffers() does not return on many
+    * consoles. orbis_ctx_pace() keeps the time instead. */
    egl_set_swap_interval(&ctx_orbis->egl, 0);
 #endif
+}
+
+/* What vertical synchronization would do: hold every frame until the
+ * display's next refresh is due. Without it only the audio driver held
+ * games back, in steps of its buffer, so the picture moved unevenly,
+ * games without sound ran too fast, and so did the menu. */
+static void orbis_ctx_pace(orbis_ctx_data_t *ctx_orbis)
+{
+   uint64_t now, period;
+   float rate = config_get_ptr()->floats.video_refresh_rate;
+
+   if (!ctx_orbis->interval)
+      return;
+   if (rate < 20.0f || rate > 250.0f)
+      rate = ctx_orbis->refresh_rate;
+   /* Games of 50 or 30 Hz are not sped up to the display's rate (see
+    * driver_adjust_system_rates()): their own steps are more even than
+    * those of the audio buffer. */
+#ifdef HAVE_MENU
+   if (!(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE))
+#endif
+   {
+      float fps = video_state_get_ptr()->av_info.timing.fps;
+      if (     fps > 10.0f && ctx_orbis->interval == 1
+            && fps < rate * (1.0f - config_get_ptr()->floats.audio_max_timing_skew))
+         rate = fps;
+   }
+   period = (uint64_t)(1000000.0f * ctx_orbis->interval / rate + 0.5f);
+   now    = sceKernelGetProcessTime();
+
+   /* Too late by more than one frame (or the first one): start over
+    * instead of making up for it with a burst of frames */
+   if (!ctx_orbis->next_swap || now > ctx_orbis->next_swap + period)
+      ctx_orbis->next_swap = now;
+   else if (now < ctx_orbis->next_swap)
+   {
+      /* The GPU can draw meanwhile. Sleeping may take longer than asked. */
+      glFlush();
+      now = sceKernelGetProcessTime();
+      if (now + 1500 < ctx_orbis->next_swap)
+         sceKernelUsleep((unsigned)(ctx_orbis->next_swap - now - 1000));
+      while (sceKernelGetProcessTime() < ctx_orbis->next_swap)
+         scePthreadYield();
+   }
+   ctx_orbis->next_swap += period;
 }
 
 static void orbis_ctx_swap_buffers(void *data)
 {
 #ifdef HAVE_EGL
    orbis_ctx_data_t *ctx_orbis = (orbis_ctx_data_t *)data;
+   orbis_ctx_pace(ctx_orbis);
    egl_swap_buffers(&ctx_orbis->egl);
 #endif
 }

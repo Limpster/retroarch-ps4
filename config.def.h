@@ -1211,7 +1211,7 @@
 #define DEFAULT_AUDIO_SYNC true
 
 /* Audio rate control. */
-#if !defined(RARCH_CONSOLE)
+#if !defined(RARCH_CONSOLE) || defined(ORBIS)
 #define DEFAULT_RATE_CONTROL true
 #else
 #define DEFAULT_RATE_CONTROL false

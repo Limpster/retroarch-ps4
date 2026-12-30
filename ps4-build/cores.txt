@@ -45,7 +45,7 @@ mednafen_psx|libretro/beetle-psx-libretro|ccfdb274d19da8fa9fb019f9f7ad9357ff3848
 mednafen_saturn|libretro/beetle-saturn-libretro|863e8760cc0a5017419b693821b18b1279f52272|.|Makefile||
 pcsx_rearmed|libretro/pcsx_rearmed|e18c57469424764a191275868fa292da5899cb42|.|Makefile.libretro|DYNAREC=|
 yabause|libretro/yabause|80f30ebb54f5799b5eab577cef4fffb94c9f5ece|yabause/src/libretro|Makefile||
-desmume|libretro/desmume|95b4d798731caa809125b6c3c11d17cc332ff6ef|desmume/src/frontend/libretro|Makefile.libretro|DESMUME_JIT=0|
+desmume|libretro/desmume|95b4d798731caa809125b6c3c11d17cc332ff6ef|desmume/src/frontend/libretro|Makefile.libretro|DESMUME_JIT=1|
 fbalpha2012_cps1|libretro/fbalpha2012_cps1|5542c1848ef81e92db311193b01dc349bc29d7cc|.|Makefile||
 fbalpha2012_cps2|libretro/fbalpha2012_cps2|e3f3ae46f120228b74d41e2b2862f1fbf1d7eb5b|.|Makefile||
 fbalpha2012_neogeo|libretro/fbalpha2012_neogeo|e092097037d494c50d17c5144a2758d68538061b|.|Makefile||
@@ -55,7 +55,7 @@ mame2003_plus|libretro/mame2003-plus-libretro|d8f78d701e03bb2b9bf04d19557afe12ac
 parallel_n64|libretro/parallel-n64|e881692d7a6f2520defa65dc465536e85cc61964|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_PARALLEL=0 HAVE_PARALLEL_RSP=0|
 mupen64plus|libretro/mupen64plus-libretro|ab8134ac90a567581df6de4fc427dd67bfad1b17|.|Makefile|ARCH=x86_64 FORCE_GLES3=1|
 gearboy|drhelius/Gearboy|7cece907863c58dbe350a57e97816dfe7b1d36aa|platforms/libretro|Makefile||
-desmume2015|libretro/desmume2015|422b688009ccb9f2917c086a8fe79c8cecb030ae|desmume|Makefile.libretro|DESMUME_JIT=0|
+desmume2015|libretro/desmume2015|422b688009ccb9f2917c086a8fe79c8cecb030ae|desmume|Makefile.libretro|DESMUME_JIT=1|
 fbalpha2012|libretro/fbalpha2012|0ce31536bef3162fe7e69ff5f555334ec4913cef|svn-current/trunk|makefile.libretro||
 fbalpha2012_cps3|libretro/fbalpha2012_cps3|57f8015c2e0cdebcf42d3add2c314bb7448f9421|svn-current/trunk|makefile.libretro||
 vice_x64|libretro/vice-libretro|cd72607de795d70fee50b77b8ada053c7847ef55|.|Makefile|EMUTYPE=x64|
@@ -70,7 +70,7 @@ dosbox_svn|libretro/dosbox-svn|cde336e86fb71a036a560912f6fa19aa6aa3ac41|libretro
 mame2010|libretro/mame2010-libretro|16a9093cf0fded4895c035e7fb01e88f38eaf08d|.|Makefile|VRENDER=soft|-Dpath_default_slash()="/"
 mame2015|libretro/mame2015-libretro|7adbf440d5f554097f58f8c6ebb673adc4320a31|.|Makefile||-include pthread.h|pick
 fbneo|libretro/FBNeo|c80a9ca5fec60d8928012ed05bed22f62aafeb9f|src/burner/libretro|Makefile||
-mame|libretro/mame|cc989eb6a2682f4f49ed968cfe24176714c933bf|.|Makefile.libretro|TARGETOS=linux CROSS_BUILD=1 LIBRETRO_STATIC=1 NOASM=1 FORCE_DRC_C_BACKEND=1 DONT_USE_NETWORK=1 NO_OPENGL=1 USE_QTDEBUG=0 OPTIMIZE=2 SUBTARGET=arcade SOURCEFILTER=src/mame/arcade.flt|-DFIONBIO=0x8004667e -DFIONREAD=0x4004667f -DTIOCGWINSZ=0x40087468 -DASIO_DISABLE_EPOLL -DASIO_DISABLE_EVENTFD -DASIO_DISABLE_TIMERFD|pick
+mame|libretro/mame|cc989eb6a2682f4f49ed968cfe24176714c933bf|.|Makefile.libretro|TARGETOS=linux CROSS_BUILD=1 LIBRETRO_STATIC=1 PLATFORM=x86 NOASM=0 DONT_USE_NETWORK=1 NO_OPENGL=1 USE_QTDEBUG=0 OPTIMIZE=2 SUBTARGET=arcade SOURCEFILTER=src/mame/arcade.flt|-DFIONBIO=0x8004667e -DFIONREAD=0x4004667f -DTIOCGWINSZ=0x40087468 -DASIO_DISABLE_EPOLL -DASIO_DISABLE_EVENTFD -DASIO_DISABLE_TIMERFD|pick
 scummvm|libretro/scummvm|9ca99835452ed8a1c2ef22d6e30a4795e5417877|backends/platform/libretro|Makefile||
 dosbox|libretro/dosbox-libretro|becf28bd945b18b588a9995bf7e4bcfd814050a9|libretro|Makefile||-include fcntl.h -include endian.h
 flycast|libretro/flycast|4bc5ea6c68eac5b9743298cb2c1e3abb7920c71f|.|Makefile|ARCH=x86_64 FORCE_GLES=1 HAVE_OIT=0|

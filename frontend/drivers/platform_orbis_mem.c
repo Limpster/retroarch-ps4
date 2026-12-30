@@ -388,7 +388,10 @@ int __wrap_mprotect(void *addr, size_t size, int prot)
       while (next < end && page_used(r, next) == used)
          next += KERNEL_PAGE;
       if (used)
-         ret = __real_mprotect(p, next - start, prot);
+      {
+         if ((ret = __real_mprotect(p, next - start, prot)) && (prot & PROT_EXEC))
+            ret = replace_executable(start, next, prot);
+      }
       else if (prot != PROT_NONE)
       {
          if (map_memory(&p, next - start, prot, KERNEL_FIXED))

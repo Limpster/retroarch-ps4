@@ -485,10 +485,18 @@ static void frontend_orbis_exec(const char *path, bool should_load_game)
 {
    int ret;
    int args = 0;
+   SceKernelStat sb;
+
+   /* "Restart RetroArch" without a core: the menu itself. There was no
+    * path, so nothing was started and RetroArch was just closed. */
+   if (string_is_empty(path) || sceKernelStat(path, &sb))
+   {
+      path = "/app0/eboot.bin";
+      memset(&sb, 0, sizeof(sb));
+      sceKernelStat(path, &sb);
+   }
 
 #if !defined(HAVE_LIBORBIS)
-   SceKernelStat sb;
-   sceKernelStat(path, &sb);
    if (!(sb.st_mode & S_IXUSR))
       sceKernelChmod(path, S_IRWXU);
 #endif

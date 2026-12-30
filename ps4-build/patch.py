@@ -38,6 +38,40 @@ if core == 'desmume':
     edit(d + 'frontend/libretro/Makefile.libretro', lambda s: s.replace(
         '-lpthread -lGL -lpcap\n         CXXFLAGS += -DHAVE_OPENGL -std=gnu++11\n         DESMUME_OPENGL = 1\n         DESMUME_OPENGL_CORE = 1',
         '-lpthread\n         CXXFLAGS += -std=gnu++11\n         DESMUME_OPENGL = 0\n         DESMUME_OPENGL_CORE = 0'))
+if core == 'mame':
+    # The recompiler for x86-64, or the slow one in C where memory cannot become executable.
+    edit(root + '/src/devices/cpu/drcuml.cpp', lambda s: s if 'can_execute' in s else s.replace('\nnamespace {\n', '''
+#include <sys/mman.h>
+
+namespace {
+
+bool can_execute()
+{
+	static bool const result = [] ()
+	{
+		void *const p = mmap(nullptr, 0x4000, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+		if (p == MAP_FAILED)
+			return false;
+		bool const ok = !mprotect(p, 0x4000, PROT_READ | PROT_EXEC);
+		munmap(p, 0x4000);
+		return ok;
+	}();
+	return result;
+}
+''', 1).replace('m_beintf(device.machine().options().drc_use_c()', 'm_beintf((device.machine().options().drc_use_c() || !can_execute())', 1))
+if core in ('desmume', 'desmume2015'):
+    # The recompiler, the only way to full speed: on by default, and the interpreter where memory cannot become executable.
+    src = root + '/desmume/src/'
+    lib = src + ('frontend/libretro/' if core == 'desmume' else 'libretro/')
+    def nojit(s):
+        s = re.sub(r'(fprintf\(stderr, "mprotect failed: %s\\n", strerror\(errno\)\);\s*)abort\(\);', r'\1desmume_no_exec = true;', s)
+        return s if 'bool desmume_no_exec;' in s else re.sub(r'(#ifdef HAVE_STATIC_CODE_BUFFER\r?\n// On x86_64)', r'bool desmume_no_exec;\n\1', s)
+    edit(src + 'arm_jit.cpp', nojit)
+    edit(lib + 'libretro.cpp', lambda s: s if 'desmume_no_exec' in s else 'extern bool desmume_no_exec;\n' + s.replace('CommonSettings.use_jit = true;', 'CommonSettings.use_jit = !desmume_no_exec;'))
+    if core == 'desmume':
+        edit(lib + 'libretro_core_options.h', lambda s: s.replace('{ NULL, NULL },\n        },\n        "interpreter"', '{ NULL, NULL },\n        },\n        "jit"', 1))
+    else:  # otherwise a table of 512 MB
+        edit(src + 'arm_jit.h', lambda s: s.replace('defined(DESMUME_COCOA) || defined(VITA)', '1'))
 if core == 'stella':  # the toolchain's libc++ 14 has no ostringstream::view() and fewer transitive includes
     for d in ('common', 'emucore', 'os/libretro'):
         for f in glob.glob(root + '/src/' + d + '/**/*.[ch]xx', recursive=True):
