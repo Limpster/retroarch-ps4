@@ -1,5 +1,5 @@
 """Source fixes a core needs to build for the PS4 target."""
-import glob, os, re, sys
+import glob, os, re, subprocess, sys
 core, root = sys.argv[1:3]
 
 def edit(path, fn):
@@ -13,6 +13,10 @@ def cdrom(s):
     s = re.sub(r'(#if defined\(_WIN32\) && !defined\(_XBOX\)\n\s+if \(cached_read \|\| [^\n]*\n)(#endif)', r'\1#else\n      if (cached_read)\n\2', s)
     return re.sub(r'(#elif defined\(__APPLE__\)\n\s+if \([^\n]*cdrom_send_command_macos\([^\n]*\n)(#endif)', r'\1#else\n      if (0)\n\2', s)
 
+# Larger changes are kept as patch files: patches/<core>-<what>.patch
+for f in sorted(glob.glob(os.path.dirname(os.path.abspath(__file__)) + '/patches/%s-*.patch' % core)):
+    if subprocess.run(['patch', '-p1', '-N', '-s', '-d', root, '-i', f]).returncode:
+        sys.exit('patch does not apply: ' + f)
 for f in glob.glob(root + '/**/cdrom/cdrom.c', recursive=True):
     edit(f, cdrom)
 if core == 'dosbox':  # disc images only, no host CD drive
@@ -77,3 +81,5 @@ if core == 'stella':  # the toolchain's libc++ 14 has no ostringstream::view() a
         for f in glob.glob(root + '/src/' + d + '/**/*.[ch]xx', recursive=True):
             edit(f, lambda s: s.replace('.view()', '.str()'))
     edit(root + '/src/common/bspf.hxx', lambda s: s.replace('#include <string_view>\n', '#include <string_view>\n#include <unordered_map>\n', 1))
+if core == 'mednafen_saturn':  # the mode its author recommends: about 7 % faster here
+    edit(root + '/libretro_core_options.h', lambda s: re.sub(r'("beetle_saturn_sh2_interleave".*?\},\n\s+)"exact"\n', r'\1"8"\n', s, count=1, flags=re.S))

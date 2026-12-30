@@ -5,7 +5,7 @@ IFS='|' read -r _ repo sha dir mk args XF mode < <(grep "^$n|" "$HERE/cores.txt"
 export XFLAGS=$XF; S=$ROOT/src/$n; L=$ROOT/$n.log
 rm -rf "$S"; fetch "$repo" "$sha" "$S"; [ -d "$S/$dir" ] || fail "fetch"
 sleep 1; touch "$ROOT/$n.start"
-python3 "$HERE/patch.py" "$n" "$S"; cd "$S/$dir" || fail "no directory $dir"
+python3 "$HERE/patch.py" "$n" "$S" || fail "patch"; cd "$S/$dir" || fail "no directory $dir"
 if [[ "$mk" = cmake:* ]]; then
   mkdir -p "$S/_b"; cd "$S/_b"; cmake "$S/$dir" -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=x86_64 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$HERE/occ" -DCMAKE_CXX_COMPILER="$HERE/ocxx" -DCMAKE_AR="$(which llvm-ar)" -DCMAKE_RANLIB="$(which llvm-ranlib)" $args >"$L" 2>&1; make -k -j"$J" "${mk#cmake:}" >>"$L" 2>&1
