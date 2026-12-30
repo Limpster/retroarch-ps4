@@ -44,7 +44,7 @@ looks for them.
 ### Installation
 
 1. Download `RetroArch-PKG` and `RetroArch-Cores-PKG` from the
-   [current build](https://github.com/Limpster/retroarch-ps4/actions/runs/52610517341) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2-test). GitHub asks you to sign in
+   [current build](https://github.com/Limpster/retroarch-ps4/actions/runs/52732362072) or a [newer one](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2-test). GitHub asks you to sign in
    and deletes build files after 90 days. Unpack the ZIP files.
 2. Install both packages.
 3. Start **RetroArch Cores** once and wait for the message that 79 cores are
@@ -183,7 +183,7 @@ The README of the original port is kept as
 1. 将 `libScePigletv2VSH.sprx` 和 `libSceShaccVSH.sprx` 放入
    `/data/self/system/common/lib/`。这两个是索尼的文件，本项目不提供；缺少时 RetroArch
    会立即退出。
-2. 从[当前构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52610517341)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2-test)下载 `RetroArch-PKG` 和
+2. 从[当前构建](https://github.com/Limpster/retroarch-ps4/actions/runs/52732362072)或[更新的构建](https://github.com/Limpster/retroarch-ps4/actions/workflows/ps4.yml?query=branch%3Aretroarch-1.22.2-test)下载 `RetroArch-PKG` 和
    `RetroArch-Cores-PKG`（需登录 GitHub，文件保留 90 天），解压后安装两个包。
 3. 启动一次 **RetroArch Cores**，等待提示 79 个核心安装完成（提示为德语）。
 4. 启动 **RetroArch 1.22.2**。此时可以删除核心安装包。
